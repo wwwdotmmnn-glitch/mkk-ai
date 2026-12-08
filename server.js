@@ -222,8 +222,8 @@ async function geminiReply(history, text) {
     contents,
     generationConfig: { temperature: 0.7, maxOutputTokens: 600 },
   };
-  // جرّب عدة نماذج بالترتيب، لأن بعض المفاتيح المجانية لا تملك نموذجاً معيناً.
-  for (const model of ['gemini-2.0-flash', 'gemini-1.5-flash', 'gemini-2.5-flash']) {
+  // جرّب عدة نماذج بالترتيب، لأن بعض النماذج القديمة لم تعد متاحة للمستخدمين الجدد.
+  for (const model of ['gemini-3.5-flash-lite', 'gemini-3-flash', 'gemini-2.0-flash', 'gemini-1.5-flash']) {
     try {
       const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
         method: 'POST',
