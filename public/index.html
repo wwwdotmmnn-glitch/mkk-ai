@@ -201,12 +201,13 @@
   var transcriptEl = document.getElementById('liveTranscript');
   var callStatusEl = document.getElementById('callStatus');
   var callTimerEl = document.getElementById('callTimer');
-  var recognition = null, muted = false, callSeconds = 0, timerId = null, speaking = false, processingVoice = false, listening = false;
+  var recognition = null, muted = false, callSeconds = 0, timerId = null, speaking = false, processingVoice = false, listening = false, callActive = false, currentAudio = null;
 
   document.getElementById('voiceBtn').addEventListener('click', function () { consentOverlay.classList.add('open'); });
   document.getElementById('cancelCallBtn').addEventListener('click', function () { consentOverlay.classList.remove('open'); });
 
   function speak(text) {
+    if (!callActive) return;
     // الصوت المستنسخ من الخادم أولاً؛ إن لم يكن مفعّلاً، صوت الجهاز.
     // أوقف الاستماع فوراً قبل نطق الرد، حتى لا يسمع الميكروفون صوت المساعد
     // ويعيد إرساله كأنه كلام المستخدم (سبب تكرار الصوت والرد).
@@ -216,29 +217,32 @@
       fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: text }) })
         .then(function (r) { if (!r.ok) throw new Error('voice ' + r.status); return r.blob(); })
         .then(function (blob) {
+          if (!callActive) { speaking = false; return; }
           var audio = new Audio(URL.createObjectURL(blob));
+          currentAudio = audio;
           speaking = true;
-          audio.onended = function () { speaking = false; startListening(); };
-          audio.onerror = function () { speaking = false; fallbackSpeak(text); };
-          audio.play().catch(function () { speaking = false; fallbackSpeak(text); });
+          audio.onended = function () { currentAudio = null; speaking = false; if (callActive) startListening(); };
+          audio.onerror = function () { currentAudio = null; speaking = false; fallbackSpeak(text); };
+          audio.play().catch(function () { currentAudio = null; speaking = false; fallbackSpeak(text); });
         })
-        .catch(function () { fallbackSpeak(text); });
+        .catch(function () { if (callActive) fallbackSpeak(text); else speaking = false; });
     } else {
       fallbackSpeak(text);
     }
   }
   function fallbackSpeak(text) {
-    if (!('speechSynthesis' in window)) { startListening(); return; }
+    if (!callActive) { speaking = false; return; }
+    if (!('speechSynthesis' in window)) { speaking = false; startListening(); return; }
     var u = new SpeechSynthesisUtterance(text);
     u.lang = 'ar-SA';
     speaking = true;
-    u.onend = function () { speaking = false; startListening(); };
-    u.onerror = function () { speaking = false; startListening(); };
+    u.onend = function () { speaking = false; if (callActive) startListening(); };
+    u.onerror = function () { speaking = false; if (callActive) startListening(); };
     window.speechSynthesis.speak(u);
   }
 
   function startListening() {
-    if (muted || !recognition || speaking || processingVoice || listening) return;
+    if (!callActive || muted || !recognition || speaking || processingVoice || listening) return;
     callStatusEl.textContent = 'تحدث الآن…';
     try { recognition.start(); listening = true; } catch (e) {}
   }
@@ -299,6 +303,7 @@
     recognition.onend = function () { listening = false; if (!speaking && !processingVoice && callOverlay.classList.contains('open') && !muted) startListening(); };
 
     callOverlay.classList.add('open');
+    callActive = true;
     transcriptEl.textContent = '';
     callSeconds = 0;
     callTimerEl.textContent = '00:00';
@@ -319,6 +324,11 @@
   });
 
   document.getElementById('endCallBtn').addEventListener('click', function () {
+    // إنهاء فوري وكامل: أوقف كل شيء أولاً، حتى لا يكمل الصوت أو الاستماع
+    // بعد الضغط، ثم أغلق الشاشة. كان صوت المساعد يستمر لأن ملف الصوت لم
+    // يكن محفوظاً لإيقافه، وكان طلب الصوت الجاري يكمل تشغيله بعد الإنهاء.
+    callActive = false;
+    if (currentAudio) { try { currentAudio.pause(); } catch (e) {} currentAudio = null; }
     if (recognition) { try { recognition.stop(); } catch (e) {} recognition = null; }
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
     speaking = false; processingVoice = false; listening = false;
