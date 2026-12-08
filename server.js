@@ -310,6 +310,51 @@ app.post('/api/chat', async (req, res) => {
   res.json({ ok: true, reply, preset, conversationId, saved: saved.saved, savedReason: saved.saved ? null : saved.reason, forwarded });
 });
 
+// GET /api/forwarded?token=ADMIN_TOKEN
+// قائمة الأسئلة الموصَّلة إلى مالك بحالة new، ليقرأها مالك في تطبيق Muse.
+// محمية برمز ADMIN_TOKEN (متغير بيئة في Vercel)، ولا تعرض أي مفتاح.
+// POST /api/forwarded/:id/read?token=... — تعليم السؤال كمقروء.
+app.get('/api/forwarded', async (req, res) => {
+  const token = req.query && req.query.token;
+  if (!process.env.ADMIN_TOKEN || token !== process.env.ADMIN_TOKEN) {
+    return res.status(403).json({ ok: false, error: 'غير مصرّح.' });
+  }
+  const url = supabaseUrl();
+  const key = supabaseWriteKey();
+  if (!url || !key) return res.json({ ok: true, questions: [], reason: 'supabase_not_configured' });
+  try {
+    const r = await fetch(`${url}/rest/v1/forwarded_questions?status=eq.new&order=created_at.desc&select=id,question,visitor_name,created_at,status`, {
+      headers: supabaseHeaders(key),
+    });
+    if (!r.ok) return res.status(502).json({ ok: false, error: `Supabase ${r.status}` });
+    const rows = await r.json();
+    res.json({ ok: true, questions: rows });
+  } catch (e) {
+    res.status(502).json({ ok: false, error: 'تعذّر الوصول إلى Supabase.' });
+  }
+});
+
+app.post('/api/forwarded/:id/read', async (req, res) => {
+  const token = req.query && req.query.token;
+  if (!process.env.ADMIN_TOKEN || token !== process.env.ADMIN_TOKEN) {
+    return res.status(403).json({ ok: false, error: 'غير مصرّح.' });
+  }
+  const url = supabaseUrl();
+  const key = supabaseWriteKey();
+  if (!url || !key) return res.status(503).json({ ok: false, error: 'supabase_not_configured' });
+  try {
+    const r = await fetch(`${url}/rest/v1/forwarded_questions?id=eq.${encodeURIComponent(req.params.id)}`, {
+      method: 'PATCH',
+      headers: supabaseHeaders(key),
+      body: JSON.stringify({ status: 'read' }),
+    });
+    if (!r.ok) return res.status(502).json({ ok: false, error: `Supabase ${r.status}` });
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(502).json({ ok: false, error: 'تعذّر الوصول إلى Supabase.' });
+  }
+});
+
 // POST /api/visits  { conversationId?, visitorName?, messages: [{role, content}] }
 // Explicit save endpoint used by the client as well. Never fails the chat.
 app.post('/api/visits', async (req, res) => {
