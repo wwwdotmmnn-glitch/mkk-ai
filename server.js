@@ -201,9 +201,41 @@ async function saveMessages(conversationId, messages) {
 }
 
 // ---------------------------------------------------------------------------
-// Optional generative replies (only if OPENAI_API_KEY is set)
+// Optional generative replies
 // ---------------------------------------------------------------------------
+// مجاني أولاً: Gemini (مفتاح مجاني من Google AI Studio، بلا بطاقة ائتمانية
+// في الخطة المجانية). إن وُجد GEMINI_API_KEY يُستخدم أولاً.
+// ثم OpenAI إن وُجد OPENAI_API_KEY. وإن لم يوجد أي مفتاح، يرد الخادم
+// بالإجابات الجاهزة + رد احتياطي واضح.
+async function geminiReply(history, text) {
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) return null;
+  try {
+    const contents = [
+      { role: 'user', parts: [{ text: 'أنت mkk Ai، مساعد ذكاء اصطناعي ودود وذكي. رد دائماً بالعربية ما لم يكتب المستخدم بلغة أخرى. إذا سألك المستخدم من أنت، قل: أنا مساعد ذكاء اصطناعي تم تصميمي من قبل مالك الخياط (malek alkhyat). لا تدّعِ أنك إنسان.' }] },
+      ...(Array.isArray(history) ? history.slice(-10) : []).map((m) => ({
+        role: m.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: String(m.content || '').slice(0, 2000) }],
+      })),
+      { role: 'user', parts: [{ text }] },
+    ];
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(key)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ contents, generationConfig: { temperature: 0.7, maxOutputTokens: 600 } }),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const reply = data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts && data.candidates[0].content.parts[0] && data.candidates[0].content.parts[0].text;
+    return reply ? String(reply).trim() : null;
+  } catch (e) {
+    return null;
+  }
+}
+
 async function generativeReply(history, text) {
+  const gemini = await geminiReply(history, text);
+  if (gemini) return gemini;
   const key = process.env.OPENAI_API_KEY;
   if (!key) return null;
   try {
@@ -240,7 +272,7 @@ app.get('/api/health', (req, res) => {
     supabaseConfigured: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_ANON_KEY),
     supabaseSavingConfigured: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY),
     elevenLabsConfigured: Boolean(process.env.ELEVENLABS_API_KEY && process.env.ELEVENLABS_VOICE_ID),
-    generativeReplies: Boolean(process.env.OPENAI_API_KEY),
+    generativeReplies: Boolean(process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY),
   });
 });
 
