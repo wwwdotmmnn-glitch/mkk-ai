@@ -201,13 +201,17 @@
   var transcriptEl = document.getElementById('liveTranscript');
   var callStatusEl = document.getElementById('callStatus');
   var callTimerEl = document.getElementById('callTimer');
-  var recognition = null, muted = false, callSeconds = 0, timerId = null, speaking = false;
+  var recognition = null, muted = false, callSeconds = 0, timerId = null, speaking = false, processingVoice = false, listening = false;
 
   document.getElementById('voiceBtn').addEventListener('click', function () { consentOverlay.classList.add('open'); });
   document.getElementById('cancelCallBtn').addEventListener('click', function () { consentOverlay.classList.remove('open'); });
 
   function speak(text) {
     // الصوت المستنسخ من الخادم أولاً؛ إن لم يكن مفعّلاً، صوت الجهاز.
+    // أوقف الاستماع فوراً قبل نطق الرد، حتى لا يسمع الميكروفون صوت المساعد
+    // ويعيد إرساله كأنه كلام المستخدم (سبب تكرار الصوت والرد).
+    speaking = true;
+    if (recognition) { try { recognition.stop(); } catch (e) {} listening = false; }
     if (voiceReady) {
       fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: text }) })
         .then(function (r) { if (!r.ok) throw new Error('voice ' + r.status); return r.blob(); })
@@ -234,9 +238,9 @@
   }
 
   function startListening() {
-    if (muted || !recognition) return;
+    if (muted || !recognition || speaking || processingVoice || listening) return;
     callStatusEl.textContent = 'تحدث الآن…';
-    try { recognition.start(); } catch (e) {}
+    try { recognition.start(); listening = true; } catch (e) {}
   }
 
   document.getElementById('startCallBtn').addEventListener('click', function () {
@@ -248,18 +252,25 @@
     }
     recognition = new SR();
     recognition.lang = 'ar-SA';
-    recognition.interimResults = true;
+    // نتائج نهائية فقط، بلا نتائج مؤقتة: النتائج المؤقتة كانت تظهر كلامك
+    // مرة، ثم تظهر النتيجة النهائية مرة ثانية، فيبدو الصوت مكرراً.
+    recognition.interimResults = false;
     recognition.continuous = false;
     recognition.onresult = function (e) {
-      var finalText = '', interim = '';
-      for (var i = 0; i < e.results.length; i++) {
+      // تجاهل أي نتيجة مكررة لنفس الجملة أثناء معالجة الرد.
+      if (processingVoice) return;
+      var finalText = '';
+      for (var i = e.resultIndex; i < e.results.length; i++) {
         if (e.results[i].isFinal) finalText += e.results[i][0].transcript;
-        else interim += e.results[i][0].transcript;
       }
-      transcriptEl.textContent = (finalText || interim).trim();
       if (finalText.trim()) {
+        processingVoice = true;
+        speaking = true;
+        listening = false;
         try { recognition.stop(); } catch (err) {}
         var said = finalText.trim();
+        // كلامك يظهر مرة واحدة فقط: في نص المحادثة العام، وليس في مربع
+        // النسخ المباشر أثناء المكالمة. مربع المكالمة يعرض رد المساعد فقط.
         addMessage('user', said);
         history.push({ role: 'user', content: said });
         callStatusEl.textContent = 'جارٍ تجهيز الرد…';
@@ -274,15 +285,18 @@
           if (d && d.conversationId) conversationId = d.conversationId;
           transcriptEl.textContent = reply;
           callStatusEl.textContent = 'المساعد يتحدث…';
+          processingVoice = false;
           speak(reply);
         }).catch(function () {
+          processingVoice = false;
+          speaking = false;
           callStatusEl.textContent = 'تعذّر الوصول إلى الخادم.';
           startListening();
         });
       }
     };
-    recognition.onerror = function () { callStatusEl.textContent = 'تعذّر سماعك. جرّب مجدداً أو تحقق من إذن الميكروفون.'; };
-    recognition.onend = function () { if (!speaking && callOverlay.classList.contains('open') && !muted) startListening(); };
+    recognition.onerror = function () { listening = false; callStatusEl.textContent = 'تعذّر سماعك. جرّب مجدداً أو تحقق من إذن الميكروفون.'; };
+    recognition.onend = function () { listening = false; if (!speaking && !processingVoice && callOverlay.classList.contains('open') && !muted) startListening(); };
 
     callOverlay.classList.add('open');
     transcriptEl.textContent = '';
@@ -307,6 +321,7 @@
   document.getElementById('endCallBtn').addEventListener('click', function () {
     if (recognition) { try { recognition.stop(); } catch (e) {} recognition = null; }
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    speaking = false; processingVoice = false; listening = false;
     if (timerId) clearInterval(timerId);
     callOverlay.classList.remove('open');
   });
