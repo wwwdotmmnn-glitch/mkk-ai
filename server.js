@@ -212,7 +212,6 @@ async function geminiReply(history, text) {
   if (!key) return null;
   try {
     const contents = [
-      { role: 'user', parts: [{ text: 'أنت mkk Ai، مساعد ذكاء اصطناعي ودود وذكي. رد دائماً بالعربية ما لم يكتب المستخدم بلغة أخرى. إذا سألك المستخدم من أنت، قل: أنا مساعد ذكاء اصطناعي تم تصميمي من قبل مالك الخياط (malek alkhyat). لا تدّعِ أنك إنسان.' }] },
       ...(Array.isArray(history) ? history.slice(-10) : []).map((m) => ({
         role: m.role === 'assistant' ? 'model' : 'user',
         parts: [{ text: String(m.content || '').slice(0, 2000) }],
@@ -222,7 +221,11 @@ async function geminiReply(history, text) {
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(key)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ contents, generationConfig: { temperature: 0.7, maxOutputTokens: 600 } }),
+      body: JSON.stringify({
+        system_instruction: { parts: [{ text: 'أنت mkk Ai، مساعد ذكاء اصطناعي ودود وذكي. رد دائماً بالعربية ما لم يكتب المستخدم بلغة أخرى. إذا سألك المستخدم من أنت، قل: أنا مساعد ذكاء اصطناعي تم تصميمي من قبل مالك الخياط (malek alkhyat). لا تدّعِ أنك إنسان.' }] },
+        contents,
+        generationConfig: { temperature: 0.7, maxOutputTokens: 600 },
+      }),
     });
     if (!res.ok) return null;
     const data = await res.json();
