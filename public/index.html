@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>mkk Ai — دردشة ذكاء اصطناعي</title>
+<meta name="description" content="mkk Ai — مساعد ذكاء اصطناعي صممه مالك الخياط. دردشة عربية ومكالمة صوتية." />
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: #eef1f6; color: #131a26;
+    font-family: system-ui, -apple-system, "Segoe UI", Tahoma, Arial, sans-serif;
+  }
+  /* ملاحظة: لا نستورد أي خط خارجي هنا عمداً، حتى لا يحجب رسم الصفحة
+     إن تعلّق خادم الخطوط (سبب الشاشة البيضاء في النسخة السابقة). */
+  .app { max-width: 760px; margin: 0 auto; min-height: 100%; display: flex; flex-direction: column; background: #fff; box-shadow: 0 0 30px rgba(19,26,38,.08); }
+  header { padding: 14px 16px; border-bottom: 1px solid #dde3ee; display: flex; align-items: center; gap: 10px; }
+  .logo { width: 42px; height: 42px; border-radius: 12px; background: #0e7c66; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 18px; }
+  header h1 { font-size: 20px; margin: 0; }
+  header p { margin: 2px 0 0; color: #4a5568; font-size: 13px; }
+  .status { margin-inline-start: auto; font-size: 12px; color: #4a5568; background: #f4f6fa; border: 1px solid #dde3ee; border-radius: 999px; padding: 6px 10px; white-space: nowrap; }
+  #messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+  .msg { max-width: 85%; padding: 10px 12px; border-radius: 14px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
+  .msg.user { align-self: flex-start; background: #0e7c66; color: #fff; border-bottom-right-radius: 4px; }
+  .msg.assistant { align-self: flex-end; background: #f4f6fa; border: 1px solid #dde3ee; border-bottom-left-radius: 4px; }
+  .msg .copy { display: block; margin-top: 6px; font-size: 12px; background: none; border: none; color: inherit; opacity: .7; cursor: pointer; padding: 0; }
+  .starters { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 16px 10px; }
+  .starters button { border: 1px solid #dde3ee; background: #f4f6fa; border-radius: 999px; padding: 8px 12px; cursor: pointer; font: inherit; font-size: 13px; }
+  .voice-btn { margin: 0 16px 10px; width: calc(100% - 32px); background: #0e7c66; color: #fff; border: none; border-radius: 12px; padding: 13px; font: inherit; font-size: 16px; font-weight: 700; cursor: pointer; }
+  .composer { display: flex; gap: 8px; padding: 10px 16px 16px; border-top: 1px solid #dde3ee; }
+  .composer input { flex: 1; border: 1px solid #dde3ee; border-radius: 12px; padding: 12px; font: inherit; }
+  .composer button { background: #0e7c66; color: #fff; border: none; border-radius: 12px; padding: 0 18px; font: inherit; font-weight: 700; cursor: pointer; }
+  .composer button:disabled, .voice-btn:disabled { opacity: .6; cursor: wait; }
+  .hint { text-align: center; color: #7c879c; font-size: 12px; padding: 0 16px 14px; }
+  /* شاشة الموافقة على المكالمة الصوتية */
+  .overlay { position: fixed; inset: 0; background: rgba(19,26,38,.55); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 10; }
+  .overlay.open { display: flex; }
+  .card { background: #fff; border-radius: 18px; max-width: 480px; width: 100%; padding: 22px; line-height: 1.8; }
+  .card h2 { margin: 0 0 8px; font-size: 20px; }
+  .card .row { display: flex; gap: 8px; margin-top: 16px; }
+  .card .row button { flex: 1; padding: 12px; border-radius: 12px; font: inherit; font-weight: 700; cursor: pointer; }
+  .primary { background: #0e7c66; color: #fff; border: none; }
+  .secondary { background: #f4f6fa; border: 1px solid #dde3ee; }
+  .danger { background: #b3372e; color: #fff; border: none; }
+  #callTimer { font-size: 28px; font-weight: 700; text-align: center; margin: 8px 0; }
+  #liveTranscript { background: #f4f6fa; border: 1px solid #dde3ee; border-radius: 12px; min-height: 90px; padding: 12px; white-space: pre-wrap; }
+  #callStatus { text-align: center; color: #4a5568; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="logo">mkk</div>
+    <div><h1>mkk Ai</h1><p>مساعد ذكاء اصطناعي صممه مالك الخياط</p></div>
+    <span class="status" id="status">جارٍ التحقق…</span>
+  </header>
+
+  <main id="messages" aria-live="polite"></main>
+
+  <div class="starters" id="starters"></div>
+
+  <button class="voice-btn" id="voiceBtn" type="button">📞 🎙️ مكالمة صوتية</button>
+
+  <form class="composer" id="composer">
+    <input id="input" type="text" placeholder="اكتب رسالتك إلى mkk Ai…" autocomplete="off" />
+    <button id="sendBtn" type="submit">إرسال</button>
+  </form>
+  <p class="hint">أنا مساعد ذكاء اصطناعي تم تصميمي من قبل مالك الخياط (malek alkhyat).</p>
+</div>
+
+<!-- الموافقة قبل المكالمة -->
+<div class="overlay" id="consentOverlay" role="dialog" aria-modal="true" aria-labelledby="consentTitle">
+  <div class="card">
+    <h2 id="consentTitle">مكالمة صوتية مع mkk Ai</h2>
+    <p>بالضغط على «بدء المكالمة» أنت توافق على استخدام الميكروفون. كلامك يُحوَّل إلى نص في متصفحك، ويُحفظ نص المحادثة في هذه المحادثة، وتُقرأ الردود بصوت مالك المستنسخ عندما تكون خدمة الصوت مفعّلة على الخادم، وإلا بصوت جهازك.</p>
+    <div class="row">
+      <button class="primary" id="startCallBtn" type="button">بدء المكالمة</button>
+      <button class="secondary" id="cancelCallBtn" type="button">إلغاء</button>
+    </div>
+  </div>
+</div>
+
+<!-- شاشة المكالمة -->
+<div class="overlay" id="callOverlay" role="dialog" aria-modal="true" aria-labelledby="callTitle">
+  <div class="card">
+    <h2 id="callTitle">مكالمة صوتية مع mkk Ai</h2>
+    <div id="callTimer">00:00</div>
+    <p id="callStatus">تحدث الآن…</p>
+    <div id="liveTranscript" aria-live="polite"></div>
+    <div class="row">
+      <button class="secondary" id="muteBtn" type="button">كتم الميكروفون</button>
+      <button class="danger" id="endCallBtn" type="button">إنهاء المكالمة</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  var messagesEl = document.getElementById('messages');
+  var input = document.getElementById('input');
+  var sendBtn = document.getElementById('sendBtn');
+  var statusEl = document.getElementById('status');
+  var startersEl = document.getElementById('starters');
+  var conversationId = null;
+  var visitorName = null;
+  var history = [];
+
+  var STARTERS = [
+    'عرّف بنفسك، وماذا تستطيع أن تفعل؟',
+    'اشرح لي الذكاء الاصطناعي ببساطة',
+    'اكتب لي قصة قصيرة عن مغامرة في الفضاء',
+    'ساعدني في كتابة رسالة احترافية'
+  ];
+
+  function addMessage(role, text) {
+    var div = document.createElement('div');
+    div.className = 'msg ' + role;
+    var span = document.createElement('span');
+    span.textContent = text;
+    div.appendChild(span);
+    if (role === 'assistant') {
+      var copy = document.createElement('button');
+      copy.className = 'copy';
+      copy.type = 'button';
+      copy.textContent = 'نسخ';
+      copy.onclick = function () {
+        if (navigator.clipboard) navigator.clipboard.writeText(text);
+        copy.textContent = 'تم النسخ ✓';
+        setTimeout(function () { copy.textContent = 'نسخ'; }, 1500);
+      };
+      div.appendChild(copy);
+    }
+    messagesEl.appendChild(div);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+
+  STARTERS.forEach(function (s) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = s;
+    b.onclick = function () { input.value = s; sendMessage(); };
+    startersEl.appendChild(b);
+  });
+
+  // حالة الخادم: هل الصوت والحفظ مفعّلان؟
+  var voiceReady = false;
+  fetch('/api/health').then(function (r) { return r.json(); }).then(function (h) {
+    voiceReady = !!h.elevenLabsConfigured;
+    statusEl.textContent = h.elevenLabsConfigured ? 'الصوت المستنسخ مفعّل' : 'الدردشة جاهزة';
+    if (!h.elevenLabsConfigured) statusEl.textContent += ' — الصوت بصوت الجهاز';
+  }).catch(function () { statusEl.textContent = 'الدردشة جاهزة'; });
+
+  addMessage('assistant', 'أهلاً بك في mkk Ai! أنا مساعد ذكاء اصطناعي تم تصميمي من قبل مالك الخياط (malek alkhyat). كيف أستطيع مساعدتك اليوم؟');
+
+  function saveVisit(msgs) {
+    // الحفظ يتم عبر الخادم فقط — المتصفح لا يتصل بـ Supabase مباشرة أبداً.
+    fetch('/api/visits', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conversationId: conversationId, visitorName: visitorName, messages: msgs })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      if (d && d.conversationId) conversationId = d.conversationId;
+    }).catch(function () {});
+  }
+
+  function sendMessage(text) {
+    var message = (text || input.value || '').trim();
+    if (!message) return;
+    input.value = '';
+    addMessage('user', message);
+    history.push({ role: 'user', content: message });
+    sendBtn.disabled = true;
+    var thinking = document.createElement('div');
+    thinking.className = 'msg assistant';
+    thinking.textContent = 'يكتب…';
+    messagesEl.appendChild(thinking);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+    fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: message, history: history.slice(-10), conversationId: conversationId, visitorName: visitorName })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      thinking.remove();
+      var reply = (d && d.reply) ? d.reply : 'عذراً، تعذّر الحصول على رد الآن. جرّب مجدداً.';
+      addMessage('assistant', reply);
+      history.push({ role: 'assistant', content: reply });
+      if (d && d.conversationId) conversationId = d.conversationId;
+      if (d && d.saved === false) saveVisit([{ role: 'user', content: message }, { role: 'assistant', content: reply }]);
+    }).catch(function () {
+      thinking.remove();
+      addMessage('assistant', 'عذراً، تعذّر الوصول إلى الخادم. تحقق من اتصالك ثم جرّب مجدداً.');
+    }).finally(function () { sendBtn.disabled = false; input.focus(); });
+  }
+
+  document.getElementById('composer').addEventListener('submit', function (e) { e.preventDefault(); sendMessage(); });
+
+  // ---------------- المكالمة الصوتية ----------------
+  var consentOverlay = document.getElementById('consentOverlay');
+  var callOverlay = document.getElementById('callOverlay');
+  var transcriptEl = document.getElementById('liveTranscript');
+  var callStatusEl = document.getElementById('callStatus');
+  var callTimerEl = document.getElementById('callTimer');
+  var recognition = null, muted = false, callSeconds = 0, timerId = null, speaking = false;
+
+  document.getElementById('voiceBtn').addEventListener('click', function () { consentOverlay.classList.add('open'); });
+  document.getElementById('cancelCallBtn').addEventListener('click', function () { consentOverlay.classList.remove('open'); });
+
+  function speak(text) {
+    // الصوت المستنسخ من الخادم أولاً؛ إن لم يكن مفعّلاً، صوت الجهاز.
+    if (voiceReady) {
+      fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: text }) })
+        .then(function (r) { if (!r.ok) throw new Error('voice ' + r.status); return r.blob(); })
+        .then(function (blob) {
+          var audio = new Audio(URL.createObjectURL(blob));
+          speaking = true;
+          audio.onended = function () { speaking = false; startListening(); };
+          audio.onerror = function () { speaking = false; fallbackSpeak(text); };
+          audio.play().catch(function () { speaking = false; fallbackSpeak(text); });
+        })
+        .catch(function () { fallbackSpeak(text); });
+    } else {
+      fallbackSpeak(text);
+    }
+  }
+  function fallbackSpeak(text) {
+    if (!('speechSynthesis' in window)) { startListening(); return; }
+    var u = new SpeechSynthesisUtterance(text);
+    u.lang = 'ar-SA';
+    speaking = true;
+    u.onend = function () { speaking = false; startListening(); };
+    u.onerror = function () { speaking = false; startListening(); };
+    window.speechSynthesis.speak(u);
+  }
+
+  function startListening() {
+    if (muted || !recognition) return;
+    callStatusEl.textContent = 'تحدث الآن…';
+    try { recognition.start(); } catch (e) {}
+  }
+
+  document.getElementById('startCallBtn').addEventListener('click', function () {
+    consentOverlay.classList.remove('open');
+    var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      alert('متصفحك لا يدعم التعرّف على الصوت المباشر. يمكنك استخدام الدردشة النصية، أو جرّب متصفح Chrome على الحاسوب أو الهاتف.');
+      return;
+    }
+    recognition = new SR();
+    recognition.lang = 'ar-SA';
+    recognition.interimResults = true;
+    recognition.continuous = false;
+    recognition.onresult = function (e) {
+      var finalText = '', interim = '';
+      for (var i = 0; i < e.results.length; i++) {
+        if (e.results[i].isFinal) finalText += e.results[i][0].transcript;
+        else interim += e.results[i][0].transcript;
+      }
+      transcriptEl.textContent = (finalText || interim).trim();
+      if (finalText.trim()) {
+        try { recognition.stop(); } catch (err) {}
+        var said = finalText.trim();
+        addMessage('user', said);
+        history.push({ role: 'user', content: said });
+        callStatusEl.textContent = 'جارٍ تجهيز الرد…';
+        fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message: said, history: history.slice(-10), conversationId: conversationId, visitorName: visitorName })
+        }).then(function (r) { return r.json(); }).then(function (d) {
+          var reply = (d && d.reply) ? d.reply : 'عذراً، تعذّر الحصول على رد الآن.';
+          addMessage('assistant', reply);
+          history.push({ role: 'assistant', content: reply });
+          if (d && d.conversationId) conversationId = d.conversationId;
+          transcriptEl.textContent = reply;
+          callStatusEl.textContent = 'المساعد يتحدث…';
+          speak(reply);
+        }).catch(function () {
+          callStatusEl.textContent = 'تعذّر الوصول إلى الخادم.';
+          startListening();
+        });
+      }
+    };
+    recognition.onerror = function () { callStatusEl.textContent = 'تعذّر سماعك. جرّب مجدداً أو تحقق من إذن الميكروفون.'; };
+    recognition.onend = function () { if (!speaking && callOverlay.classList.contains('open') && !muted) startListening(); };
+
+    callOverlay.classList.add('open');
+    transcriptEl.textContent = '';
+    callSeconds = 0;
+    callTimerEl.textContent = '00:00';
+    timerId = setInterval(function () {
+      callSeconds++;
+      var m = String(Math.floor(callSeconds / 60)).padStart(2, '0');
+      var s = String(callSeconds % 60).padStart(2, '0');
+      callTimerEl.textContent = m + ':' + s;
+    }, 1000);
+    startListening();
+  });
+
+  document.getElementById('muteBtn').addEventListener('click', function () {
+    muted = !muted;
+    this.textContent = muted ? 'إلغاء كتم الميكروفون' : 'كتم الميكروفون';
+    if (muted && recognition) { try { recognition.stop(); } catch (e) {} }
+    else if (!muted) startListening();
+  });
+
+  document.getElementById('endCallBtn').addEventListener('click', function () {
+    if (recognition) { try { recognition.stop(); } catch (e) {} recognition = null; }
+    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    if (timerId) clearInterval(timerId);
+    callOverlay.classList.remove('open');
+  });
+})();
+</script>
+</body>
+</html>
