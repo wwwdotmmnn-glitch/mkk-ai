@@ -65,8 +65,72 @@ function presetAnswer(text) {
 }
 
 // ---------------------------------------------------------------------------
-// Supabase helpers (server-side only)
+// Forward-to-Malek: أسئلة شخصية عن مالك تُعرض عليه مباشرة
 // ---------------------------------------------------------------------------
+// إذا سأل زائر سؤالاً شخصياً عن مالك (رقمه، عنوانه، عمره، حالته، حساباته…)
+// لا يجيب الخادم عنه، بل يسأل الزائر: هل تريد أن أوصل هذا السؤال إلى
+// مالك الخياط؟ وإن وافق، يُحفظ السؤال في جدول forwarded_questions في
+// Supabase، فيراه مالك مباشرة في Table Editor كرسالة جديدة.
+// السؤال الجاهز «من هو مالك الخياط؟» يبقى يجيب بالهوية، لأنه ليس سؤالاً
+// شخصياً عن تفاصيله.
+const PERSONAL_KEYWORDS = [
+  'رقم', 'هاتف', 'جوال', 'موبايل', 'واتساب', 'واتس', 'انستقرام', 'انستا',
+  'فيسبوك', 'تيليجرام', 'ايميل', 'بريد', 'عنوان', 'تسكن', 'ساكن', 'اين تعيش',
+  'عمر', 'كم عمرك', 'متزوج', 'زواج', 'زوجه', 'زوجة', 'عائله', 'عائلة',
+  'راتب', 'شغلك', 'عملك', 'وظيفتك', 'مدرستك', 'جامعتك', 'بلدك', 'جنسيتك',
+  'مالك الخياط', 'malek', 'alkhyat', 'الخياط',
+];
+
+function isPersonalQuestion(text) {
+  const n = normalize(text);
+  if (!n) return false;
+  // أسئلة الهوية الجاهزة لا تُحوَّل: «من أنت؟» و«من هو مالك الخياط؟»
+  if (n === normalize('من أنت') || n === normalize('من هو مالك الخياط') || n === normalize('من مالك الخياط')) return false;
+  return PERSONAL_KEYWORDS.some((k) => n.includes(normalize(k)));
+}
+
+function isYes(text) {
+  const n = normalize(text);
+  return ['نعم', 'ايوه', 'اي', 'اوصل', 'اوصله', 'موافق', 'اريد', 'نعم اريد', 'yes', 'اوصلها'].some((k) => n === k || n.startsWith(k + ' ') || n.includes(k));
+}
+
+function isNo(text) {
+  const n = normalize(text);
+  return n === 'لا' || n.startsWith('لا ') || n === 'لا اريد' || n === 'لا شكرا' || n === 'no';
+}
+
+// السؤال المعلق: آخر رسالة مساعد كانت سؤال التوصيل، والسؤال الأصلي
+// هو آخر رسالة مستخدم قبلها.
+function pendingForwardQuestion(history) {
+  if (!Array.isArray(history) || history.length < 2) return null;
+  const lastAssistant = [...history].reverse().find((m) => m && m.role === 'assistant');
+  if (!lastAssistant || !String(lastAssistant.content || '').includes('هل تريد أن أوصل هذا السؤال إلى مالك الخياط')) return null;
+  const idx = history.lastIndexOf(lastAssistant);
+  const before = history.slice(0, idx).reverse().find((m) => m && m.role === 'user');
+  return before ? String(before.content || '').trim() : null;
+}
+
+async function saveForwardedQuestion(question, conversationId, visitorName) {
+  const url = supabaseUrl();
+  const key = supabaseWriteKey();
+  if (!url || !key || !question) return { saved: false, reason: 'supabase_not_configured' };
+  try {
+    const res = await fetch(`${url}/rest/v1/forwarded_questions`, {
+      method: 'POST',
+      headers: supabaseHeaders(key),
+      body: JSON.stringify({ conversation_id: conversationId || null, visitor_name: visitorName || null, question: String(question).slice(0, 4000), status: 'new' }),
+    });
+    if (!res.ok) {
+      const body = await res.text();
+      return { saved: false, reason: `supabase_${res.status}`, detail: body.slice(0, 300) };
+    }
+    return { saved: true };
+  } catch (e) {
+    return { saved: false, reason: 'supabase_unreachable', detail: String(e && e.message ? e.message : e).slice(0, 300) };
+  }
+}
+
+const FORWARD_PROMPT = 'هذا سؤال يتعلق بمالك الخياط شخصياً، ولا أستطيع الإجابة عنه. هل تريد أن أوصل هذا السؤال إلى مالك الخياط؟ اكتب «نعم» للتوصيل، أو «لا» للمتابعة.';
 function supabaseUrl() {
   return (process.env.SUPABASE_URL || '').replace(/\/$/, '');
 }
@@ -184,10 +248,43 @@ app.post('/api/chat', async (req, res) => {
   const message = String((req.body && req.body.message) || '').trim();
   if (!message) return res.status(400).json({ ok: false, error: 'اكتب رسالتك أولاً.' });
 
-  let reply = presetAnswer(message);
-  let preset = Boolean(reply);
+  const history = (req.body && req.body.history) || [];
+  let reply = null;
+  let preset = false;
+  let forwarded = false;
+
+  // 1) الزائر يرد على سؤال التوصيل: نعم / لا
+  const pending = pendingForwardQuestion(history);
+  if (pending) {
+    if (isYes(message)) {
+      // نحفظ السؤال أولاً إن أمكن، ثم نؤكد التوصيل
+      let cid = (req.body && req.body.conversationId) || null;
+      if (!cid && process.env.SUPABASE_URL && supabaseWriteKey()) {
+        const created = await ensureConversation(req.body && req.body.visitorName);
+        cid = created.id;
+      }
+      const savedFwd = await saveForwardedQuestion(pending, cid, req.body && req.body.visitorName);
+      forwarded = savedFwd.saved;
+      reply = savedFwd.saved
+        ? 'تم توصيل سؤالك إلى مالك الخياط، وسيرد عليك عندما يراه.'
+        : 'تم تسجيل طلبك، لكن لم أستطع حفظه في قاعدة البيانات الآن. جرّب مجدداً لاحقاً، أو اسألني سؤالاً آخر.';
+    } else if (isNo(message)) {
+      reply = 'حسناً، لن أوصل السؤال. كيف أستطيع مساعدتك؟';
+    }
+  }
+
+  // 2) سؤال شخصي جديد عن مالك: لا نجيب، نسأل عن التوصيل
+  if (!reply && isPersonalQuestion(message)) {
+    reply = FORWARD_PROMPT;
+  }
+
+  // 3) الرد العادي: إجابات جاهزة، ثم توليدي، ثم رد احتياطي
   if (!reply) {
-    reply = await generativeReply(req.body && req.body.history, message);
+    reply = presetAnswer(message);
+    preset = Boolean(reply);
+  }
+  if (!reply) {
+    reply = await generativeReply(history, message);
     if (!reply) {
       reply = 'شكراً لسؤالك. أنا mkk Ai، مساعد ذكاء اصطناعي صممه مالك الخياط (malek alkhyat). في هذه النسخة العامة أجيب مباشرة عن الأسئلة الجاهزة، مثل: «من أنت؟» و«ماذا تستطيع أن تفعل؟» — جرّب أن تسألني أحدهما، أو اضغط على زر «مكالمة صوتية» للتحدث معي صوتياً.';
     }
@@ -210,7 +307,7 @@ app.post('/api/chat', async (req, res) => {
     }
   }
 
-  res.json({ ok: true, reply, preset, conversationId, saved: saved.saved, savedReason: saved.saved ? null : saved.reason });
+  res.json({ ok: true, reply, preset, conversationId, saved: saved.saved, savedReason: saved.saved ? null : saved.reason, forwarded });
 });
 
 // POST /api/visits  { conversationId?, visitorName?, messages: [{role, content}] }

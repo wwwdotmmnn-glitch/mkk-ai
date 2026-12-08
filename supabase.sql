@@ -26,9 +26,21 @@ create table if not exists public.visitor_messages (
 create index if not exists visitor_messages_conversation_idx
   on public.visitor_messages (conversation_id, created_at);
 
--- تفعيل RLS على الجدولين
+-- أسئلة موصَّلة إلى مالك: سؤال شخصي عن مالك وافق الزائر على توصيله،
+-- فيراه مالك مباشرة في Table Editor كرسالة جديدة.
+create table if not exists public.forwarded_questions (
+  id uuid primary key default gen_random_uuid(),
+  conversation_id uuid references public.visitor_conversations (id) on delete set null,
+  visitor_name text,
+  question text not null,
+  status text not null default 'new' check (status in ('new', 'read', 'answered')),
+  created_at timestamptz not null default now()
+);
+
+-- تفعيل RLS على الجداول
 alter table public.visitor_conversations enable row level security;
 alter table public.visitor_messages enable row level security;
+alter table public.forwarded_questions enable row level security;
 
 -- لا Policy عامة للكتابة: دور anon (المفتاح العام) لا يستطيع
 -- INSERT ولا SELECT ولا UPDATE ولا DELETE في أي من الجدولين.
