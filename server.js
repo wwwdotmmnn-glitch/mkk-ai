@@ -210,30 +210,39 @@ async function saveMessages(conversationId, messages) {
 async function geminiReply(history, text) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) return null;
-  try {
-    const contents = [
-      ...(Array.isArray(history) ? history.slice(-10) : []).map((m) => ({
-        role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: String(m.content || '').slice(0, 2000) }],
-      })),
-      { role: 'user', parts: [{ text }] },
-    ];
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(key)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        system_instruction: { parts: [{ text: 'أنت mkk Ai، مساعد ذكاء اصطناعي ودود وذكي. رد دائماً بالعربية ما لم يكتب المستخدم بلغة أخرى. إذا سألك المستخدم من أنت، قل: أنا مساعد ذكاء اصطناعي تم تصميمي من قبل مالك الخياط (malek alkhyat). لا تدّعِ أنك إنسان.' }] },
-        contents,
-        generationConfig: { temperature: 0.7, maxOutputTokens: 600 },
-      }),
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    const reply = data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts && data.candidates[0].content.parts[0] && data.candidates[0].content.parts[0].text;
-    return reply ? String(reply).trim() : null;
-  } catch (e) {
-    return null;
+  const contents = [
+    ...(Array.isArray(history) ? history.slice(-10) : []).map((m) => ({
+      role: m.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: String(m.content || '').slice(0, 2000) }],
+    })),
+    { role: 'user', parts: [{ text }] },
+  ];
+  const body = {
+    system_instruction: { parts: [{ text: 'أنت mkk Ai، مساعد ذكاء اصطناعي ودود وذكي. رد دائماً بالعربية ما لم يكتب المستخدم بلغة أخرى. إذا سألك المستخدم من أنت، قل: أنا مساعد ذكاء اصطناعي تم تصميمي من قبل مالك الخياط (malek alkhyat). لا تدّعِ أنك إنسان.' }] },
+    contents,
+    generationConfig: { temperature: 0.7, maxOutputTokens: 600 },
+  };
+  // جرّب عدة نماذج بالترتيب، لأن بعض المفاتيح المجانية لا تملك نموذجاً معيناً.
+  for (const model of ['gemini-2.0-flash', 'gemini-1.5-flash', 'gemini-2.5-flash']) {
+    try {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        const errText = await res.text();
+        console.log(`Gemini ${model} failed ${res.status}: ${errText.slice(0, 300)}`);
+        continue;
+      }
+      const data = await res.json();
+      const reply = data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts && data.candidates[0].content.parts[0] && data.candidates[0].content.parts[0].text;
+      if (reply) return String(reply).trim();
+    } catch (e) {
+      console.log(`Gemini ${model} error: ${String(e && e.message ? e.message : e).slice(0, 200)}`);
+    }
   }
+  return null;
 }
 
 async function generativeReply(history, text) {
