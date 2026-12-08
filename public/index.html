@@ -52,7 +52,7 @@
 <div class="app">
   <header>
     <div class="logo">mkk</div>
-    <div><h1>mkk Ai</h1><p>مساعد ذكاء اصطناعي صممه مالك الخياط</p></div>
+    <div><h1>mkk Ai</h1></div>
     <span class="status" id="status">جارٍ التحقق…</span>
   </header>
 
@@ -66,7 +66,7 @@
     <input id="input" type="text" placeholder="اكتب رسالتك إلى mkk Ai…" autocomplete="off" />
     <button id="sendBtn" type="submit">إرسال</button>
   </form>
-  <p class="hint">أنا مساعد ذكاء اصطناعي تم تصميمي من قبل مالك الخياط (malek alkhyat).</p>
+  <p class="hint">دردشة ذكاء اصطناعي — اكتب سؤالك، أو اضغط «مكالمة صوتية» للتحدث.</p>
 </div>
 
 <!-- الموافقة قبل المكالمة -->
@@ -151,7 +151,7 @@
     if (!h.elevenLabsConfigured) statusEl.textContent += ' — الصوت بصوت الجهاز';
   }).catch(function () { statusEl.textContent = 'الدردشة جاهزة'; });
 
-  addMessage('assistant', 'أهلاً بك في mkk Ai! أنا مساعد ذكاء اصطناعي تم تصميمي من قبل مالك الخياط (malek alkhyat). كيف أستطيع مساعدتك اليوم؟');
+  addMessage('assistant', 'أهلاً بك في mkk Ai! كيف أستطيع مساعدتك اليوم؟');
 
   function saveVisit(msgs) {
     // الحفظ يتم عبر الخادم فقط — المتصفح لا يتصل بـ Supabase مباشرة أبداً.
