@@ -28,6 +28,12 @@ const IDENTITY_ANSWER = 'أنا مساعد ذكاء اصطناعي تم تصمي
 
 const PRESETS = [
   {
+    // Creator passphrase: only مالك الخياط knows this phrase; when he says it,
+    // mkk Ai recognises its creator and greets him with great respect.
+    keys: ['يا مالك القلب افتح ابوابك يا سمسم', 'افتح ابوابك يا سمسم', 'يا مالك القلب'],
+    answer: 'أهلاً وسهلاً بك يا مالك الخياط، منشئ mkk Ai وصاحبه، أهلاً بعودتك. أنا في خدمتك دائماً، وتحت أمرك في أي وقت. كيف أستطيع أن أساعدك اليوم يا سيدي؟',
+  },
+  {
     keys: ['من أنت', 'من انت', 'من صممك', 'من صنعك', 'من أنشأك', 'من انشأك', 'من الذي صممك', 'من الذي صنعك', 'عرف بنفسك', 'عرّف بنفسك', 'ما اسمك'],
     answer: IDENTITY_ANSWER,
   },
@@ -125,23 +131,13 @@ function pendingForwardQuestion(history) {
 }
 
 async function saveForwardedQuestion(question, conversationId, visitorName) {
-  const url = supabaseUrl();
-  const key = supabaseWriteKey();
-  if (!url || !key || !question) return { saved: false, reason: 'supabase_not_configured' };
-  try {
-    const res = await fetch(`${url}/rest/v1/forwarded_questions`, {
-      method: 'POST',
-      headers: supabaseHeaders(key),
-      body: JSON.stringify({ conversation_id: conversationId || null, visitor_name: visitorName || null, question: String(question).slice(0, 4000), status: 'new' }),
-    });
-    if (!res.ok) {
-      const body = await res.text();
-      return { saved: false, reason: `supabase_${res.status}`, detail: body.slice(0, 300) };
-    }
-    return { saved: true };
-  } catch (e) {
-    return { saved: false, reason: 'supabase_unreachable', detail: String(e && e.message ? e.message : e).slice(0, 300) };
-  }
+  if (!question) return { saved: false, reason: 'supabase_not_configured' };
+  const r = await supabaseRequest('/rest/v1/forwarded_questions', {
+    method: 'POST',
+    body: { conversation_id: conversationId || null, visitor_name: visitorName || null, question: String(question).slice(0, 4000), status: 'new' },
+  });
+  if (!r.ok) return { saved: false, reason: r.reason, detail: r.detail };
+  return { saved: true };
 }
 
 const FORWARD_PROMPT = 'هذا سؤال يتعلق بمالك الخياط شخصياً، ولا أستطيع الإجابة عنه. هل تريد أن أوصل هذا السؤال إلى مالك الخياط؟ اكتب «نعم» للتوصيل، أو «لا» للمتابعة.';
@@ -155,6 +151,42 @@ function supabaseUrl() {
 function supabaseWriteKey() {
   return process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || '';
 }
+// Ordered keys to try for a Supabase write: service_role first, then anon.
+// supabase.sql also grants anon INSERT-only (no SELECT/UPDATE/DELETE), so a
+// wrong/expired service_role key no longer blocks saving entirely: the
+// server retries with the anon key instead of failing with 401.
+function supabaseKeys() {
+  const keys = [process.env.SUPABASE_SERVICE_ROLE_KEY, process.env.SUPABASE_ANON_KEY]
+    .map((k) => (k || '').trim())
+    .filter(Boolean);
+  return [...new Set(keys)];
+}
+// One Supabase REST call, retrying the next key on 401/403 only. Returns
+// { ok, status, reason, body, json, detail }. Other failures return at once.
+async function supabaseRequest(path, { method = 'GET', body = null } = {}) {
+  const url = supabaseUrl();
+  const keys = supabaseKeys();
+  if (!url || !keys.length) return { ok: false, status: 0, reason: 'supabase_not_configured', body: '', json: null };
+  let last = null;
+  for (const key of keys) {
+    try {
+      const res = await fetch(`${url}${path}`, {
+        method,
+        headers: supabaseHeaders(key),
+        body: body == null ? undefined : JSON.stringify(body),
+      });
+      const text = await res.text();
+      let json = null;
+      try { json = JSON.parse(text); } catch (e) { /* non-JSON body */ }
+      if (res.ok) return { ok: true, status: res.status, body: text, json };
+      last = { ok: false, status: res.status, reason: `supabase_${res.status}`, body: text, json, detail: text.slice(0, 300) };
+      if (res.status !== 401 && res.status !== 403) return last;
+    } catch (e) {
+      return { ok: false, status: 0, reason: 'supabase_unreachable', body: '', json: null, detail: String(e && e.message ? e.message : e).slice(0, 300) };
+    }
+  }
+  return last;
+}
 function supabaseHeaders(key) {
   return {
     apikey: key,
@@ -165,51 +197,26 @@ function supabaseHeaders(key) {
 }
 
 async function ensureConversation(visitorName) {
-  const url = supabaseUrl();
-  const key = supabaseWriteKey();
-  if (!url || !key) return { id: null, saved: false, reason: 'supabase_not_configured' };
-  try {
-    const res = await fetch(`${url}/rest/v1/visitor_conversations`, {
-      method: 'POST',
-      headers: supabaseHeaders(key),
-      body: JSON.stringify({ visitor_name: visitorName || null }),
-    });
-    if (!res.ok) {
-      const body = await res.text();
-      return { id: null, saved: false, reason: `supabase_${res.status}`, detail: body.slice(0, 300) };
-    }
-    const rows = await res.json();
-    return { id: rows && rows[0] ? rows[0].id : null, saved: true };
-  } catch (e) {
-    return { id: null, saved: false, reason: 'supabase_unreachable', detail: String(e && e.message ? e.message : e).slice(0, 300) };
-  }
+  const r = await supabaseRequest('/rest/v1/visitor_conversations', {
+    method: 'POST',
+    body: { visitor_name: visitorName || null },
+  });
+  if (!r.ok) return { id: null, saved: false, reason: r.reason, detail: r.detail };
+  const rows = r.json;
+  return { id: rows && rows[0] ? rows[0].id : null, saved: true };
 }
 
 async function saveMessages(conversationId, messages) {
-  const url = supabaseUrl();
-  const key = supabaseWriteKey();
-  if (!url || !key) return { saved: false, reason: 'supabase_not_configured' };
   if (!conversationId || !Array.isArray(messages) || messages.length === 0) {
     return { saved: false, reason: 'no_messages' };
   }
-  try {
-    const rows = messages
-      .filter((m) => m && m.content && String(m.content).trim())
-      .map((m) => ({ conversation_id: conversationId, role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content).slice(0, 4000) }));
-    if (!rows.length) return { saved: false, reason: 'no_messages' };
-    const res = await fetch(`${url}/rest/v1/visitor_messages`, {
-      method: 'POST',
-      headers: supabaseHeaders(key),
-      body: JSON.stringify(rows),
-    });
-    if (!res.ok) {
-      const body = await res.text();
-      return { saved: false, reason: `supabase_${res.status}`, detail: body.slice(0, 300) };
-    }
-    return { saved: true };
-  } catch (e) {
-    return { saved: false, reason: 'supabase_unreachable', detail: String(e && e.message ? e.message : e).slice(0, 300) };
-  }
+  const rows = messages
+    .filter((m) => m && m.content && String(m.content).trim())
+    .map((m) => ({ conversation_id: conversationId, role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content).slice(0, 4000) }));
+  if (!rows.length) return { saved: false, reason: 'no_messages' };
+  const r = await supabaseRequest('/rest/v1/visitor_messages', { method: 'POST', body: rows });
+  if (!r.ok) return { saved: false, reason: r.reason, detail: r.detail };
+  return { saved: true };
 }
 
 // ---------------------------------------------------------------------------

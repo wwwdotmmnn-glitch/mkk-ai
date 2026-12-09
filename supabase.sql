@@ -48,8 +48,23 @@ alter table public.forwarded_questions enable row level security;
 -- تلقائياً ولا يحتاج Policy.
 -- (إن أردت أن يقرأ مالك الجداول من Table Editor فهو يفعل ذلك بدور
 -- postgres / service_role من لوحة Supabase نفسها، لا عبر anon.)
+--
+-- استثناء آمن أُضيف في 2026-12-09 لإصلاح الحفظ: الخادم يجرّب أولاً
+-- service_role، وإن ردّ Supabase بـ 401/403 (مفتاح خاطئ أو منتهٍ)
+-- يعيد المحاولة بمفتاح anon. لذلك يُسمح لـ anon بالإدخال فقط (INSERT)
+-- في الجداول الثلاثة، من دون قراءة أو تعديل أو حذف، فيبقى محتوى
+-- المحادثات غير قابل للقراءة من المتصفح، لكن أي شخص يعرف مفتاح anon
+-- يستطيع نظرياً إدخال صفوف مزيفة؛ الخادم يحدّ الطلبات (10 طلبات صوتية
+-- في الدقيقة لكل زائر). إن أردت إغلاق هذا الاستثناء لاحقاً، احذف
+-- السياسات الثلاث أدناه وأصلح SUPABASE_SERVICE_ROLE_KEY في Vercel.
+drop policy if exists "anon_insert_visitor_conversations" on public.visitor_conversations;
+create policy "anon_insert_visitor_conversations" on public.visitor_conversations for insert to anon with check (true);
+drop policy if exists "anon_insert_visitor_messages" on public.visitor_messages;
+create policy "anon_insert_visitor_messages" on public.visitor_messages for insert to anon with check (true);
+drop policy if exists "anon_insert_forwarded_questions" on public.forwarded_questions;
+create policy "anon_insert_forwarded_questions" on public.forwarded_questions for insert to anon with check (true);
 
--- ملاحظة: إن جرّبت الحفظ بمفتاح anon فقط فستفشل الكتابة برسالة
--- RLS، وهذا متعمّد. أدخل SUPABASE_SERVICE_ROLE_KEY في متغيرات
--- بيئة Vercel (Settings → Environment Variables) ليحفظ الخادم
--- محادثات الزوار. لا تضع مفتاح service_role في الكود أو في GitHub أبداً.
+-- ملاحظة: الحفظ بمفتاح service_role هو المسار الأول. وإن كان ذلك
+-- المفتاح خاطئاً في Vercel، يعيد الخادم المحاولة بمفتاح anon، الذي
+-- تسمح له السياسات أعلاه بالإدخال فقط. لا تضع مفتاح service_role
+-- في الكود أو في GitHub أبداً.
