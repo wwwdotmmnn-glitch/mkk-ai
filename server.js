@@ -450,6 +450,66 @@ app.post('/api/forwarded/:id/read', async (req, res) => {
   }
 });
 
+// GET /api/recent?token=ADMIN_TOKEN
+// أحدث محادثات الزوار مع رسائلها، ليقرأها مالك في تطبيق Muse بدل الدخول إلى
+// Supabase. محمية برمز ADMIN_TOKEN، وتقرأ عبر service_role من الخادم فقط.
+// DELETE /api/recent/:id?token=... — حذف محادثة واحدة ورسائلها.
+// POST /api/recent/delete-all?token=... — حذف كل المحادثات المحفوظة.
+app.get('/api/recent', async (req, res) => {
+  const token = req.query && req.query.token;
+  if (!process.env.ADMIN_TOKEN || token !== process.env.ADMIN_TOKEN) {
+    return res.status(403).json({ ok: false, error: 'غير مصرّح.' });
+  }
+  const url = supabaseUrl();
+  const key = supabaseWriteKey();
+  if (!url || !key) return res.json({ ok: true, conversations: [], reason: 'supabase_not_configured' });
+  try {
+    const limit = Math.min(parseInt(req.query.limit || '20', 10) || 20, 50);
+    const convs = await fetch(`${url}/rest/v1/visitor_conversations?order=created_at.desc&limit=${limit}&select=id,visitor_name,created_at`, {
+      headers: supabaseHeaders(key),
+    });
+    if (!convs.ok) return res.status(502).json({ ok: false, error: `Supabase ${convs.status}` });
+    const rows = await convs.json();
+    if (!rows.length) return res.json({ ok: true, conversations: [] });
+    const ids = rows.map((r) => r.id).join(',');
+    const msgs = await fetch(`${url}/rest/v1/visitor_messages?conversation_id=in.(${ids})&order=created_at.asc&select=id,conversation_id,role,content,created_at`, {
+      headers: supabaseHeaders(key),
+    });
+    if (!msgs.ok) return res.status(502).json({ ok: false, error: `Supabase ${msgs.status}` });
+    const all = await msgs.json();
+    const byConv = {};
+    for (const m of all) (byConv[m.conversation_id] = byConv[m.conversation_id] || []).push(m);
+    res.json({ ok: true, conversations: rows.map((c) => ({ ...c, messages: byConv[c.id] || [] })) });
+  } catch (e) {
+    res.status(502).json({ ok: false, error: 'تعذّر الوصول إلى Supabase.' });
+  }
+});
+
+app.delete('/api/recent/:id', async (req, res) => {
+  const token = req.query && req.query.token;
+  if (!process.env.ADMIN_TOKEN || token !== process.env.ADMIN_TOKEN) {
+    return res.status(403).json({ ok: false, error: 'غير مصرّح.' });
+  }
+  const id = encodeURIComponent(req.params.id);
+  const delMsgs = await supabaseRequest(`/rest/v1/visitor_messages?conversation_id=eq.${id}`, { method: 'DELETE' });
+  if (!delMsgs.ok) return res.status(502).json({ ok: false, error: `Supabase ${delMsgs.status}` });
+  const delConv = await supabaseRequest(`/rest/v1/visitor_conversations?id=eq.${id}`, { method: 'DELETE' });
+  if (!delConv.ok) return res.status(502).json({ ok: false, error: `Supabase ${delConv.status}` });
+  res.json({ ok: true, deleted: true });
+});
+
+app.post('/api/recent/delete-all', async (req, res) => {
+  const token = req.query && req.query.token;
+  if (!process.env.ADMIN_TOKEN || token !== process.env.ADMIN_TOKEN) {
+    return res.status(403).json({ ok: false, error: 'غير مصرّح.' });
+  }
+  const delMsgs = await supabaseRequest('/rest/v1/visitor_messages?id=neq.0', { method: 'DELETE' });
+  if (!delMsgs.ok) return res.status(502).json({ ok: false, error: `Supabase ${delMsgs.status}` });
+  const delConv = await supabaseRequest('/rest/v1/visitor_conversations?id=neq.00000000-0000-0000-0000-000000000000', { method: 'DELETE' });
+  if (!delConv.ok) return res.status(502).json({ ok: false, error: `Supabase ${delConv.status}` });
+  res.json({ ok: true, deleted: true });
+});
+
 // POST /api/visits  { conversationId?, visitorName?, messages: [{role, content}] }
 // Explicit save endpoint used by the client as well. Never fails the chat.
 app.post('/api/visits', async (req, res) => {
