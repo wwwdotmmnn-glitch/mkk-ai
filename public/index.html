@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>mkk Ai — دردشة ذكاء اصطناعي</title>
-<meta name="description" content="mkk Ai — مساعد ذكاء اصطناعي صممه مالك الخياط. دردشة عربية ومكالمة صوتية." />
+<meta name="description" content="mkk Ai — مساعد ذكاء اصطناعي صممه مالك الخياط. دردشة عربية ودردشة صوتية." />
 <style>
   * { box-sizing: border-box; }
   html, body { height: 100%; }
@@ -60,19 +60,19 @@
 
   <div class="starters" id="starters"></div>
 
-  <button class="voice-btn" id="voiceBtn" type="button">📞 🎙️ مكالمة صوتية</button>
+  <button class="voice-btn" id="voiceBtn" type="button">🎙️ دردشة صوتية</button>
 
   <form class="composer" id="composer">
     <input id="input" type="text" placeholder="اكتب رسالتك إلى mkk Ai…" autocomplete="off" />
     <button id="sendBtn" type="submit">إرسال</button>
   </form>
-  <p class="hint">دردشة ذكاء اصطناعي — اكتب سؤالك، أو اضغط «مكالمة صوتية» للتحدث.</p>
+  <p class="hint">دردشة ذكاء اصطناعي — اكتب سؤالك، أو اضغط «دردشة صوتية» للتحدث.</p>
 </div>
 
 <!-- الموافقة قبل المكالمة -->
 <div class="overlay" id="consentOverlay" role="dialog" aria-modal="true" aria-labelledby="consentTitle">
   <div class="card">
-    <h2 id="consentTitle">مكالمة صوتية مع mkk Ai</h2>
+    <h2 id="consentTitle">دردشة صوتية مع mkk Ai</h2>
     <p>بالضغط على «بدء المكالمة» أنت توافق على استخدام الميكروفون. كلامك يُحوَّل إلى نص في متصفحك، ويُحفظ نص المحادثة في هذه المحادثة، وتُقرأ الردود بصوت مالك المستنسخ عندما تكون خدمة الصوت مفعّلة على الخادم، وإلا بصوت جهازك.</p>
     <div class="row">
       <button class="primary" id="startCallBtn" type="button">بدء المكالمة</button>
@@ -84,7 +84,7 @@
 <!-- شاشة المكالمة -->
 <div class="overlay" id="callOverlay" role="dialog" aria-modal="true" aria-labelledby="callTitle">
   <div class="card">
-    <h2 id="callTitle">مكالمة صوتية مع mkk Ai</h2>
+    <h2 id="callTitle">دردشة صوتية مع mkk Ai</h2>
     <div id="callTimer">00:00</div>
     <p id="callStatus">تحدث الآن…</p>
     <div id="liveTranscript" aria-live="polite"></div>
