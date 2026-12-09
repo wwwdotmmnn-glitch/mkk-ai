@@ -25,15 +25,13 @@
   .msg.user { align-self: flex-start; background: #0e7c66; color: #fff; border-bottom-right-radius: 4px; }
   .msg.assistant { align-self: flex-end; background: #f4f6fa; border: 1px solid #dde3ee; border-bottom-left-radius: 4px; }
   .msg .copy { display: block; margin-top: 6px; font-size: 12px; background: none; border: none; color: inherit; opacity: .7; cursor: pointer; padding: 0; }
-  .starters { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 16px 10px; }
-  .starters button { border: 1px solid #dde3ee; background: #f4f6fa; border-radius: 999px; padding: 8px 12px; cursor: pointer; font: inherit; font-size: 13px; }
   .voice-btn { margin: 0 16px 10px; width: calc(100% - 32px); background: #0e7c66; color: #fff; border: none; border-radius: 12px; padding: 13px; font: inherit; font-size: 16px; font-weight: 700; cursor: pointer; }
   .composer { display: flex; gap: 8px; padding: 10px 16px 16px; border-top: 1px solid #dde3ee; }
   .composer input { flex: 1; border: 1px solid #dde3ee; border-radius: 12px; padding: 12px; font: inherit; }
   .composer button { background: #0e7c66; color: #fff; border: none; border-radius: 12px; padding: 0 18px; font: inherit; font-weight: 700; cursor: pointer; }
   .composer button:disabled, .voice-btn:disabled { opacity: .6; cursor: wait; }
   .hint { text-align: center; color: #7c879c; font-size: 12px; padding: 0 16px 14px; }
-  /* شاشة الموافقة على المكالمة الصوتية */
+  /* شاشة الموافقة على الدردشة الصوتية */
   .overlay { position: fixed; inset: 0; background: rgba(19,26,38,.55); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 10; }
   .overlay.open { display: flex; }
   .card { background: #fff; border-radius: 18px; max-width: 480px; width: 100%; padding: 22px; line-height: 1.8; }
@@ -58,8 +56,6 @@
 
   <main id="messages" aria-live="polite"></main>
 
-  <div class="starters" id="starters"></div>
-
   <button class="voice-btn" id="voiceBtn" type="button">🎙️ دردشة صوتية</button>
 
   <form class="composer" id="composer">
@@ -69,19 +65,19 @@
   <p class="hint">دردشة ذكاء اصطناعي — اكتب سؤالك، أو اضغط «دردشة صوتية» للتحدث.</p>
 </div>
 
-<!-- الموافقة قبل المكالمة -->
+<!-- الموافقة قبل الدردشة الصوتية -->
 <div class="overlay" id="consentOverlay" role="dialog" aria-modal="true" aria-labelledby="consentTitle">
   <div class="card">
     <h2 id="consentTitle">دردشة صوتية مع mkk Ai</h2>
-    <p>بالضغط على «بدء المكالمة» أنت توافق على استخدام الميكروفون. كلامك يُحوَّل إلى نص في متصفحك، ويُحفظ نص المحادثة في هذه المحادثة، وتُقرأ الردود بصوت مالك المستنسخ عندما تكون خدمة الصوت مفعّلة على الخادم، وإلا بصوت جهازك.</p>
+    <p>بالضغط على «بدء الدردشة الصوتية» أنت توافق على استخدام الميكروفون. كلامك يُحوَّل إلى نص في متصفحك، ويُحفظ نص المحادثة في هذه المحادثة، وتُقرأ الردود بصوت مالك المستنسخ عندما تكون خدمة الصوت مفعّلة على الخادم، وإلا بصوت جهازك.</p>
     <div class="row">
-      <button class="primary" id="startCallBtn" type="button">بدء المكالمة</button>
+      <button class="primary" id="startCallBtn" type="button">بدء الدردشة الصوتية</button>
       <button class="secondary" id="cancelCallBtn" type="button">إلغاء</button>
     </div>
   </div>
 </div>
 
-<!-- شاشة المكالمة -->
+<!-- شاشة الدردشة الصوتية -->
 <div class="overlay" id="callOverlay" role="dialog" aria-modal="true" aria-labelledby="callTitle">
   <div class="card">
     <h2 id="callTitle">دردشة صوتية مع mkk Ai</h2>
@@ -90,7 +86,7 @@
     <div id="liveTranscript" aria-live="polite"></div>
     <div class="row">
       <button class="secondary" id="muteBtn" type="button">كتم الميكروفون</button>
-      <button class="danger" id="endCallBtn" type="button">إنهاء المكالمة</button>
+      <button class="danger" id="endCallBtn" type="button">إنهاء الدردشة الصوتية</button>
     </div>
   </div>
 </div>
@@ -101,17 +97,9 @@
   var input = document.getElementById('input');
   var sendBtn = document.getElementById('sendBtn');
   var statusEl = document.getElementById('status');
-  var startersEl = document.getElementById('starters');
   var conversationId = null;
   var visitorName = null;
   var history = [];
-
-  var STARTERS = [
-    'عرّف بنفسك، وماذا تستطيع أن تفعل؟',
-    'اشرح لي الذكاء الاصطناعي ببساطة',
-    'اكتب لي قصة قصيرة عن مغامرة في الفضاء',
-    'ساعدني في كتابة رسالة احترافية'
-  ];
 
   function addMessage(role, text) {
     var div = document.createElement('div');
@@ -134,14 +122,6 @@
     messagesEl.appendChild(div);
     messagesEl.scrollTop = messagesEl.scrollHeight;
   }
-
-  STARTERS.forEach(function (s) {
-    var b = document.createElement('button');
-    b.type = 'button';
-    b.textContent = s;
-    b.onclick = function () { input.value = s; sendMessage(); };
-    startersEl.appendChild(b);
-  });
 
   // حالة الخادم: هل الصوت والحفظ مفعّلان؟
   var voiceReady = false;
@@ -195,7 +175,7 @@
 
   document.getElementById('composer').addEventListener('submit', function (e) { e.preventDefault(); sendMessage(); });
 
-  // ---------------- المكالمة الصوتية ----------------
+  // ---------------- الدردشة الصوتية ----------------
   var consentOverlay = document.getElementById('consentOverlay');
   var callOverlay = document.getElementById('callOverlay');
   var transcriptEl = document.getElementById('liveTranscript');
@@ -274,7 +254,7 @@
         try { recognition.stop(); } catch (err) {}
         var said = finalText.trim();
         // كلامك يظهر مرة واحدة فقط: في نص المحادثة العام، وليس في مربع
-        // النسخ المباشر أثناء المكالمة. مربع المكالمة يعرض رد المساعد فقط.
+        // النسخ المباشر أثناء الدردشة الصوتية. مربع الدردشة الصوتية يعرض رد المساعد فقط.
         addMessage('user', said);
         history.push({ role: 'user', content: said });
         callStatusEl.textContent = 'جارٍ تجهيز الرد…';
