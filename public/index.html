@@ -186,8 +186,27 @@
   document.getElementById('voiceBtn').addEventListener('click', function () { consentOverlay.classList.add('open'); });
   document.getElementById('cancelCallBtn').addEventListener('click', function () { consentOverlay.classList.remove('open'); });
 
+  // الردود الطويلة في الدردشة الصوتية: إذا كان الرد أطول من دقيقة كلام
+  // تقريباً، ننطق أوله فقط ثم نكمل بجملة مرحة تطلب من الزائر قراءة الباقي.
+  // النص الكامل يبقى مكتوباً في الدردشة. هذا يوفّر وقت الزائر ورصيد الصوت المستنسخ.
+  var LONG_REPLY_CHARS = 800;
+  var SPOKEN_HEAD_CHARS = 500;
+  function shortSpokenReply(text) {
+    if (!text || text.length <= LONG_REPLY_CHARS) return text;
+    var head = text.slice(0, SPOKEN_HEAD_CHARS);
+    // اقطع عند نهاية جملة أو كلمة، حتى لا ينقطع الكلام في منتصف كلمة.
+    var cut = Math.max(head.lastIndexOf('؟'), head.lastIndexOf('.'), head.lastIndexOf('!'), head.lastIndexOf('\n'));
+    if (cut > 120) head = head.slice(0, cut + 1);
+    else {
+      var sp = head.lastIndexOf(' ');
+      if (sp > 120) head = head.slice(0, sp);
+    }
+    return head + '… العفو منك يا أخي، هذا كلام كثير، تعبت من الكلام! شرحت لك هذا الشيء، والباقي اقرأه أنت شوي، لأنك بتتعبني.';
+  }
+
   function speak(text) {
     if (!callActive) return;
+    text = shortSpokenReply(text);
     // الصوت المستنسخ من الخادم أولاً؛ إن لم يكن مفعّلاً، صوت الجهاز.
     // أوقف الاستماع فوراً قبل نطق الرد، حتى لا يسمع الميكروفون صوت المساعد
     // ويعيد إرساله كأنه كلام المستخدم (سبب تكرار الصوت والرد).
