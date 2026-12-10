@@ -428,6 +428,13 @@ async function generativeReply(history, text) {
 // Routes
 // ---------------------------------------------------------------------------
 app.get('/api/health', (req, res) => {
+  // Diagnostic only (no keys): which Supabase host the server is configured
+  // to talk to, so a wrong SUPABASE_URL can be spotted without seeing values.
+  let supabaseUrlHost = null;
+  try {
+    const u = (process.env.SUPABASE_URL || '').trim();
+    if (u) supabaseUrlHost = new URL(u).hostname;
+  } catch (e) { /* leave null */ }
   res.json({
     ok: true,
     app: 'mkk Ai',
@@ -435,6 +442,7 @@ app.get('/api/health', (req, res) => {
     supabaseSavingConfigured: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY),
     elevenLabsConfigured: Boolean(process.env.ELEVENLABS_API_KEY && process.env.ELEVENLABS_VOICE_ID),
     generativeReplies: Boolean(process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY),
+    supabaseUrlHost,
   });
 });
 
