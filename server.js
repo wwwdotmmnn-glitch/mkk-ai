@@ -16,16 +16,6 @@ const express = require('express');
 const path = require('path');
 const { randomUUID } = require('crypto');
 
-// waitUntil (Vercel): lets the server finish saving a chat AFTER the reply
-// was sent, so a slow Supabase never delays the visitor's answer.
-// Outside Vercel it falls back to a plain fire-and-forget promise.
-let waitUntil = null;
-try {
-  ({ waitUntil } = require('@vercel/functions'));
-} catch (e) {
-  waitUntil = null;
-}
-
 const app = express();
 const PORT = process.env.PORT || 3000;
 
@@ -332,9 +322,17 @@ async function ensureConversation(visitorName, id) {
     method: 'POST',
     body,
   });
-  if (!r.ok) return { id: null, saved: false, reason: r.reason, detail: r.detail };
-  const rows = r.json;
-  return { id: (rows && rows[0] && rows[0].id) || id || null, saved: true };
+  if (r.ok) {
+    const rows = r.json;
+    return { id: (rows && rows[0] && rows[0].id) || id || null, saved: true };
+  }
+  // The row may already exist (a later message in the same conversation
+  // retries the insert and hits the duplicate id) — check before giving up.
+  if (id) {
+    const g = await supabaseRequest(`/rest/v1/visitor_conversations?id=eq.${id}&select=id`, { method: 'GET' });
+    if (g.ok && g.json && g.json.length) return { id, saved: true };
+  }
+  return { id: null, saved: false, reason: r.reason, detail: r.detail };
 }
 
 async function saveMessages(conversationId, messages) {
@@ -491,43 +489,18 @@ app.post('/api/chat', async (req, res) => {
     }
   }
 
-  // Save the exchange to Supabase in the BACKGROUND — the reply must never
-  // wait for it. A slow Supabase (5-12s per failed write) used to delay
-  // every answer by many seconds. The conversation id is generated here
-  // (no network call) so the reply still carries it and the next message
-  // keeps the same conversation; the rows are created after the response
-  // via waitUntil (Vercel) or fire-and-forget otherwise. Failures are
-  // logged to Vercel logs (never shown to the visitor).
-  // `saved: true` here means "the server took responsibility for saving",
-  // so the browser does not retry the same exchange via /api/visits
-  // (which would create a duplicate conversation).
-  const canSave = Boolean(process.env.SUPABASE_URL && supabaseWriteKey());
+  // No Supabase work in this request at all — the reply must never wait
+  // for it. A slow Supabase (5-12s per failed write) used to delay every
+  // answer by many seconds, and starting the save in the background from
+  // this handler still held the reply back on Vercel (measured live:
+  // presets still took ~6.5s). So the chat only answers now; the browser
+  // saves the exchange in the background via /api/visits when it sees
+  // saved:false, and that request never blocks the reply the visitor sees.
+  // The conversation id is generated here (no network call) so the reply
+  // still carries it and the next message keeps the same conversation.
   let conversationId = (req.body && req.body.conversationId) || null;
-  let saved = { saved: false, reason: canSave ? 'saving_in_background' : 'supabase_not_configured' };
-  if (canSave) {
-    if (!conversationId) conversationId = randomUUID();
-    const runSave = (async () => {
-      try {
-        const created = await ensureConversation(req.body && req.body.visitorName, conversationId);
-        if (!created.id) {
-          console.log(`Supabase save failed: ${created.reason} ${(created.detail || '').slice(0, 200)}`);
-          return;
-        }
-        const s = await saveMessages(conversationId, [
-          { role: 'user', content: message },
-          { role: 'assistant', content: reply },
-        ]);
-        if (!s.saved) console.log(`Supabase save failed: ${s.reason} ${(s.detail || '').slice(0, 200)}`);
-      } catch (e) {
-        console.log(`Supabase save error: ${String(e && e.message ? e.message : e).slice(0, 200)}`);
-      }
-    })();
-    if (waitUntil) {
-      try { waitUntil(runSave); } catch (e) { /* fall through to fire-and-forget */ }
-    }
-    runSave.catch(() => {});
-    saved = { saved: true, reason: null };
-  }
+  if (!conversationId) conversationId = randomUUID();
+  const saved = { saved: false, reason: 'saving_via_visits' };
 
   res.json({ ok: true, reply, preset, conversationId, saved: saved.saved, savedReason: saved.saved ? null : saved.reason, forwarded });
 });
@@ -646,6 +619,11 @@ app.post('/api/visits', async (req, res) => {
     const created = await ensureConversation(body.visitorName);
     conversationId = created.id;
     if (!created.id) return res.json({ ok: true, saved: false, reason: created.reason, conversationId: null });
+  } else {
+    // Client-generated id (the chat answers before saving now): make sure
+    // the conversation row exists before attaching messages to it.
+    const created = await ensureConversation(body.visitorName, conversationId);
+    if (!created.id) return res.json({ ok: true, saved: false, reason: created.reason, conversationId });
   }
   const saved = await saveMessages(conversationId, body.messages);
   res.json({ ok: true, saved: saved.saved, reason: saved.saved ? null : saved.reason, conversationId });

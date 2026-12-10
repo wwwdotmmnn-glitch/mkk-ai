@@ -312,6 +312,7 @@
           addMessage('assistant', reply);
           history.push({ role: 'assistant', content: reply });
           if (d && d.conversationId) conversationId = d.conversationId;
+          if (d && d.saved === false) saveVisit([{ role: 'user', content: said }, { role: 'assistant', content: reply }]);
           transcriptEl.textContent = reply;
           callStatusEl.textContent = 'المساعد يتحدث…';
           processingVoice = false;
