@@ -7,6 +7,9 @@
 // Env vars (see .env.example — never put real keys in code):
 //   SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY (optional,
 //     required for saving visitor chats — see supabase.sql / README.md)
+//   DATABASE_URL (optional — direct Postgres connection string from Supabase
+//     pooler; when set, visitor chats are saved straight to Postgres, so no
+//     API key is involved at all)
 //   ELEVENLABS_API_KEY, ELEVENLABS_VOICE_ID, ELEVENLABS_MODEL_ID
 //   OPENAI_API_KEY (optional — generative replies; without it the server
 //     answers with preset answers + a clear fallback message)
@@ -313,7 +316,50 @@ function supabaseHeaders(key) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Direct Postgres (optional, no API keys)
+// ---------------------------------------------------------------------------
+// When DATABASE_URL is set (Supabase pooler connection string, kept only in
+// Vercel env vars, never in code), the server writes visitor chats straight
+// to Postgres instead of the Supabase REST API, so no API key is involved.
+// When DATABASE_URL is absent, everything falls back to the REST API above.
+// The pooler (port 6543, Transaction mode) is required for serverless.
+let pgPool = null;
+function getPgPool() {
+  if (pgPool) return pgPool;
+  const conn = (process.env.DATABASE_URL || '').trim();
+  if (!conn) return null;
+  const { Pool } = require('pg');
+  pgPool = new Pool({
+    connectionString: conn,
+    ssl: { rejectUnauthorized: false },
+    max: 2,
+    connectionTimeoutMillis: 5000,
+    query_timeout: 5000,
+  });
+  pgPool.on('error', () => {});
+  return pgPool;
+}
+
 async function ensureConversation(visitorName, id) {
+  // Direct Postgres path (no API keys).
+  if (process.env.DATABASE_URL) {
+    try {
+      const cid = id || randomUUID();
+      const r = await getPgPool().query(
+        'INSERT INTO public.visitor_conversations (id, visitor_name) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING RETURNING id',
+        [cid, visitorName || null]
+      );
+      if (r && r.rows && r.rows.length) return { id: r.rows[0].id, saved: true };
+      // Row already existed (a later message in the same conversation
+      // retries the insert and hits the duplicate id) — check before giving up.
+      const g = await getPgPool().query('SELECT id FROM public.visitor_conversations WHERE id = $1', [cid]);
+      if (g && g.rows && g.rows.length) return { id: cid, saved: true };
+      return { id: null, saved: false, reason: 'pg_no_row' };
+    } catch (e) {
+      return { id: null, saved: false, reason: 'pg_error', detail: String(e && e.message ? e.message : e).slice(0, 200) };
+    }
+  }
   const body = { visitor_name: visitorName || null };
   // When the caller already generated an id (so the reply can carry it
   // immediately), insert with that id instead of letting the DB generate one.
@@ -343,6 +389,17 @@ async function saveMessages(conversationId, messages) {
     .filter((m) => m && m.content && String(m.content).trim())
     .map((m) => ({ conversation_id: conversationId, role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content).slice(0, 4000) }));
   if (!rows.length) return { saved: false, reason: 'no_messages' };
+  // Direct Postgres path (no API keys).
+  if (process.env.DATABASE_URL) {
+    try {
+      const values = rows.map((_, i) => `($${i * 3 + 1}, $${i * 3 + 2}, $${i * 3 + 3})`).join(', ');
+      const params = rows.flatMap((r) => [r.conversation_id, r.role, r.content]);
+      await getPgPool().query(`INSERT INTO public.visitor_messages (conversation_id, role, content) VALUES ${values}`, params);
+      return { saved: true };
+    } catch (e) {
+      return { saved: false, reason: 'pg_error', detail: String(e && e.message ? e.message : e).slice(0, 200) };
+    }
+  }
   const r = await supabaseRequest('/rest/v1/visitor_messages', { method: 'POST', body: rows });
   if (!r.ok) return { saved: false, reason: r.reason, detail: r.detail };
   return { saved: true };
@@ -440,6 +497,7 @@ app.get('/api/health', (req, res) => {
     app: 'mkk Ai',
     supabaseConfigured: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_ANON_KEY),
     supabaseSavingConfigured: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY),
+    directDbConfigured: Boolean(process.env.DATABASE_URL),
     elevenLabsConfigured: Boolean(process.env.ELEVENLABS_API_KEY && process.env.ELEVENLABS_VOICE_ID),
     generativeReplies: Boolean(process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY),
     supabaseUrlHost,
