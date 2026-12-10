@@ -14,6 +14,17 @@
 
 const express = require('express');
 const path = require('path');
+const { randomUUID } = require('crypto');
+
+// waitUntil (Vercel): lets the server finish saving a chat AFTER the reply
+// was sent, so a slow Supabase never delays the visitor's answer.
+// Outside Vercel it falls back to a plain fire-and-forget promise.
+let waitUntil = null;
+try {
+  ({ waitUntil } = require('@vercel/functions'));
+} catch (e) {
+  waitUntil = null;
+}
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -288,6 +299,7 @@ async function supabaseRequest(path, { method = 'GET', body = null } = {}) {
         method,
         headers: supabaseHeaders(key),
         body: body == null ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(5000),
       });
       const text = await res.text();
       let json = null;
@@ -296,7 +308,8 @@ async function supabaseRequest(path, { method = 'GET', body = null } = {}) {
       last = { ok: false, status: res.status, reason: `supabase_${res.status}`, body: text, json, detail: text.slice(0, 300) };
       if (res.status !== 401 && res.status !== 403) return last;
     } catch (e) {
-      return { ok: false, status: 0, reason: 'supabase_unreachable', body: '', json: null, detail: String(e && e.message ? e.message : e).slice(0, 300) };
+      const aborted = e && (e.name === 'TimeoutError' || e.name === 'AbortError');
+      return { ok: false, status: 0, reason: aborted ? 'supabase_timeout' : 'supabase_unreachable', body: '', json: null, detail: String(e && e.message ? e.message : e).slice(0, 300) };
     }
   }
   return last;
@@ -310,14 +323,18 @@ function supabaseHeaders(key) {
   };
 }
 
-async function ensureConversation(visitorName) {
+async function ensureConversation(visitorName, id) {
+  const body = { visitor_name: visitorName || null };
+  // When the caller already generated an id (so the reply can carry it
+  // immediately), insert with that id instead of letting the DB generate one.
+  if (id) body.id = id;
   const r = await supabaseRequest('/rest/v1/visitor_conversations', {
     method: 'POST',
-    body: { visitor_name: visitorName || null },
+    body,
   });
   if (!r.ok) return { id: null, saved: false, reason: r.reason, detail: r.detail };
   const rows = r.json;
-  return { id: rows && rows[0] ? rows[0].id : null, saved: true };
+  return { id: (rows && rows[0] && rows[0].id) || id || null, saved: true };
 }
 
 async function saveMessages(conversationId, messages) {
@@ -362,6 +379,7 @@ async function geminiReply(history, text) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(15000),
       });
       if (!res.ok) {
         const errText = await res.text();
@@ -387,6 +405,7 @@ async function generativeReply(history, text) {
     const res = await fetch('https://api.openai.com/v1/chat/completions', {
       method: 'POST',
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(15000),
       body: JSON.stringify({
         model: 'gpt-4o-mini',
         messages: [
@@ -472,21 +491,42 @@ app.post('/api/chat', async (req, res) => {
     }
   }
 
-  // Save the exchange to Supabase (best effort — chat never fails because of it)
+  // Save the exchange to Supabase in the BACKGROUND — the reply must never
+  // wait for it. A slow Supabase (5-12s per failed write) used to delay
+  // every answer by many seconds. The conversation id is generated here
+  // (no network call) so the reply still carries it and the next message
+  // keeps the same conversation; the rows are created after the response
+  // via waitUntil (Vercel) or fire-and-forget otherwise. Failures are
+  // logged to Vercel logs (never shown to the visitor).
+  // `saved: true` here means "the server took responsibility for saving",
+  // so the browser does not retry the same exchange via /api/visits
+  // (which would create a duplicate conversation).
+  const canSave = Boolean(process.env.SUPABASE_URL && supabaseWriteKey());
   let conversationId = (req.body && req.body.conversationId) || null;
-  let saved = { saved: false, reason: 'supabase_not_configured' };
-  if (process.env.SUPABASE_URL && supabaseWriteKey()) {
-    if (!conversationId) {
-      const created = await ensureConversation(req.body && req.body.visitorName);
-      conversationId = created.id;
-      if (!created.id) saved = created;
+  let saved = { saved: false, reason: canSave ? 'saving_in_background' : 'supabase_not_configured' };
+  if (canSave) {
+    if (!conversationId) conversationId = randomUUID();
+    const runSave = (async () => {
+      try {
+        const created = await ensureConversation(req.body && req.body.visitorName, conversationId);
+        if (!created.id) {
+          console.log(`Supabase save failed: ${created.reason} ${(created.detail || '').slice(0, 200)}`);
+          return;
+        }
+        const s = await saveMessages(conversationId, [
+          { role: 'user', content: message },
+          { role: 'assistant', content: reply },
+        ]);
+        if (!s.saved) console.log(`Supabase save failed: ${s.reason} ${(s.detail || '').slice(0, 200)}`);
+      } catch (e) {
+        console.log(`Supabase save error: ${String(e && e.message ? e.message : e).slice(0, 200)}`);
+      }
+    })();
+    if (waitUntil) {
+      try { waitUntil(runSave); } catch (e) { /* fall through to fire-and-forget */ }
     }
-    if (conversationId) {
-      saved = await saveMessages(conversationId, [
-        { role: 'user', content: message },
-        { role: 'assistant', content: reply },
-      ]);
-    }
+    runSave.catch(() => {});
+    saved = { saved: true, reason: null };
   }
 
   res.json({ ok: true, reply, preset, conversationId, saved: saved.saved, savedReason: saved.saved ? null : saved.reason, forwarded });
