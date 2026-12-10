@@ -69,7 +69,7 @@
 <div class="overlay" id="consentOverlay" role="dialog" aria-modal="true" aria-labelledby="consentTitle">
   <div class="card">
     <h2 id="consentTitle">دردشة صوتية مع mkk Ai</h2>
-    <p>بالضغط على «بدء الدردشة الصوتية» أنت توافق على استخدام الميكروفون. كلامك يُحوَّل إلى نص في متصفحك، ويُحفظ نص المحادثة في هذه المحادثة، وتُقرأ الردود بصوت مالك المستنسخ عندما تكون خدمة الصوت مفعّلة على الخادم، وإلا بصوت جهازك.</p>
+    <p>بالضغط على «بدء الدردشة الصوتية» أنت توافق على استخدام الميكروفون. كلامك يُحوَّل إلى نص في متصفحك، ويُحفظ نص المحادثة في هذه المحادثة، وتُقرأ الردود بصوت مالك المستنسخ عندما تكون خدمة الصوت مفعّلة على الخادم، وإلا بصوت جهازك. الدردشة الصوتية تدعم العربية والهولندية، ويمكن التبديل بينهما بزر اللغة داخل شاشة المكالمة، أو تلقائياً عند كتابة رسالة هولندية.</p>
     <div class="row">
       <button class="primary" id="startCallBtn" type="button">بدء الدردشة الصوتية</button>
       <button class="secondary" id="cancelCallBtn" type="button">إلغاء</button>
@@ -85,6 +85,7 @@
     <p id="callStatus">تحدث الآن…</p>
     <div id="liveTranscript" aria-live="polite"></div>
     <div class="row">
+      <button class="secondary" id="voiceLangBtn" type="button">اللغة: العربية</button>
       <button class="secondary" id="muteBtn" type="button">كتم الميكروفون</button>
       <button class="danger" id="endCallBtn" type="button">إنهاء الدردشة الصوتية</button>
     </div>
@@ -147,6 +148,7 @@
   function sendMessage(text) {
     var message = (text || input.value || '').trim();
     if (!message) return;
+    detectVoiceLang(message);
     input.value = '';
     addMessage('user', message);
     history.push({ role: 'user', content: message });
@@ -183,6 +185,25 @@
   var callTimerEl = document.getElementById('callTimer');
   var recognition = null, muted = false, callSeconds = 0, timerId = null, speaking = false, processingVoice = false, listening = false, callActive = false, currentAudio = null;
 
+  // لغة الدردشة الصوتية: العربية افتراضياً، والهولندية بزر اللغة أو تلقائياً
+  // عند رسالة هولندية. تؤثر على التعرّف على الصوت وعلى صوت الجهاز وعلى
+  // الجملة المرحة عند اختصار الردود الطويلة.
+  var voiceLang = 'ar';
+  function detectDutch(text) {
+    if (!text || /[\u0600-\u06FF]/.test(text)) return false;
+    return /\b(hallo|hoi|goedemorgen|goedemiddag|goedenavond|wat|wie|hoe|waarom|wanneer|waar|ik|ben|bent|niet|geen|van|met|voor|naar|een|het|dit|dat|je|jij|u|kan|kunt|kun|wil|wilt|graag|dank|alstublieft|nederlands|belgie|vandaag|morgen)\b/i.test(text);
+  }
+  function setVoiceLang(lang) {
+    voiceLang = lang;
+    var btn = document.getElementById('voiceLangBtn');
+    if (btn) btn.textContent = lang === 'nl' ? 'اللغة: Nederlands' : 'اللغة: العربية';
+    if (recognition) { try { recognition.lang = lang === 'nl' ? 'nl-NL' : 'ar-SA'; } catch (e) {} }
+  }
+  function detectVoiceLang(text) {
+    if (detectDutch(text)) setVoiceLang('nl');
+    else if (/[\u0600-\u06FF]/.test(text)) setVoiceLang('ar');
+  }
+
   document.getElementById('voiceBtn').addEventListener('click', function () { consentOverlay.classList.add('open'); });
   document.getElementById('cancelCallBtn').addEventListener('click', function () { consentOverlay.classList.remove('open'); });
 
@@ -191,22 +212,25 @@
   // النص الكامل يبقى مكتوباً في الدردشة. هذا يوفّر وقت الزائر ورصيد الصوت المستنسخ.
   var LONG_REPLY_CHARS = 800;
   var SPOKEN_HEAD_CHARS = 500;
-  function shortSpokenReply(text) {
+  function shortSpokenReply(text, lang) {
     if (!text || text.length <= LONG_REPLY_CHARS) return text;
     var head = text.slice(0, SPOKEN_HEAD_CHARS);
     // اقطع عند نهاية جملة أو كلمة، حتى لا ينقطع الكلام في منتصف كلمة.
-    var cut = Math.max(head.lastIndexOf('؟'), head.lastIndexOf('.'), head.lastIndexOf('!'), head.lastIndexOf('\n'));
+    var cut = Math.max(head.lastIndexOf('؟'), head.lastIndexOf('?'), head.lastIndexOf('.'), head.lastIndexOf('!'), head.lastIndexOf('\n'));
     if (cut > 120) head = head.slice(0, cut + 1);
     else {
       var sp = head.lastIndexOf(' ');
       if (sp > 120) head = head.slice(0, sp);
     }
-    return head + '… العفو منك يا أخي، هذا كلام كثير، تعبت من الكلام! شرحت لك هذا الشيء، والباقي اقرأه أنت شوي، لأنك بتتعبني.';
+    var joke = (lang === 'nl')
+      ? '… Sorry hoor, dit is wel heel veel tekst, ik ben moe van het praten! Ik heb je dit uitgelegd, lees de rest zelf even, want je maakt me moe.'
+      : '… العفو منك يا أخي، هذا كلام كثير، تعبت من الكلام! شرحت لك هذا الشيء، والباقي اقرأه أنت شوي، لأنك بتتعبني.';
+    return head + joke;
   }
 
   function speak(text) {
     if (!callActive) return;
-    text = shortSpokenReply(text);
+    text = shortSpokenReply(text, voiceLang);
     // الصوت المستنسخ من الخادم أولاً؛ إن لم يكن مفعّلاً، صوت الجهاز.
     // أوقف الاستماع فوراً قبل نطق الرد، حتى لا يسمع الميكروفون صوت المساعد
     // ويعيد إرساله كأنه كلام المستخدم (سبب تكرار الصوت والرد).
@@ -233,7 +257,7 @@
     if (!callActive) { speaking = false; return; }
     if (!('speechSynthesis' in window)) { speaking = false; startListening(); return; }
     var u = new SpeechSynthesisUtterance(text);
-    u.lang = 'ar-SA';
+    u.lang = voiceLang === 'nl' ? 'nl-NL' : 'ar-SA';
     speaking = true;
     u.onend = function () { speaking = false; if (callActive) startListening(); };
     u.onerror = function () { speaking = false; if (callActive) startListening(); };
@@ -242,6 +266,7 @@
 
   function startListening() {
     if (!callActive || muted || !recognition || speaking || processingVoice || listening) return;
+    try { recognition.lang = voiceLang === 'nl' ? 'nl-NL' : 'ar-SA'; } catch (e) {}
     callStatusEl.textContent = 'تحدث الآن…';
     try { recognition.start(); listening = true; } catch (e) {}
   }
@@ -254,7 +279,7 @@
       return;
     }
     recognition = new SR();
-    recognition.lang = 'ar-SA';
+    recognition.lang = voiceLang === 'nl' ? 'nl-NL' : 'ar-SA';
     // نتائج نهائية فقط، بلا نتائج مؤقتة: النتائج المؤقتة كانت تظهر كلامك
     // مرة، ثم تظهر النتيجة النهائية مرة ثانية، فيبدو الصوت مكرراً.
     recognition.interimResults = false;
@@ -272,6 +297,7 @@
         listening = false;
         try { recognition.stop(); } catch (err) {}
         var said = finalText.trim();
+        detectVoiceLang(said);
         // كلامك يظهر مرة واحدة فقط: في نص المحادثة العام، وليس في مربع
         // النسخ المباشر أثناء الدردشة الصوتية. مربع الدردشة الصوتية يعرض رد المساعد فقط.
         addMessage('user', said);
@@ -313,6 +339,10 @@
       callTimerEl.textContent = m + ':' + s;
     }, 1000);
     startListening();
+  });
+
+  document.getElementById('voiceLangBtn').addEventListener('click', function () {
+    setVoiceLang(voiceLang === 'nl' ? 'ar' : 'nl');
   });
 
   document.getElementById('muteBtn').addEventListener('click', function () {

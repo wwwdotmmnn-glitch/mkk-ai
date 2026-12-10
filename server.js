@@ -98,7 +98,78 @@ const PRESETS = [
   },
   {
     keys: ['مرحبا', 'مرحباً', 'السلام عليكم', 'هلا', 'اهلا', 'أهلا', 'صباح الخير', 'مساء الخير'],
-    answer: 'أهلاً بك في mkk Ai! أنا مساعد ذكاء اصطناعي صممه مالك الخياط. كيف أستطيع مساعدتك اليوم؟',
+    answer: 'أهلاً بك في mkk Ai! كيف أستطيع مساعدتك اليوم؟',
+  },
+  // --- Dutch (Nederlands) presets: same scoped answers, in fluent Dutch. ---
+  {
+    // Dutch greeting — no identity here; identity is only for "Wie ben je?"
+    keys: ['hallo', 'hoi', 'hey', 'goedemorgen', 'goedemiddag', 'goedenavond', 'hallo allemaal'],
+    answer: 'Hallo! Welkom bij mkk Ai. Hoe kan ik je vandaag helpen?',
+  },
+  {
+    // Dutch: who are you — single identity mention, in Dutch.
+    keys: ['wie ben je', 'wie ben jij', 'wie heeft je gemaakt', 'wie heeft je ontworpen', 'stel jezelf voor', 'wat is je naam', 'wie ben je eigenlijk'],
+    answer: 'Ik ben mkk Ai, een AI-assistent ontworpen door Malek Al-Khayat.',
+  },
+  {
+    // Dutch: who is Malek — third person, only this.
+    keys: ['wie is malek al-khayat', 'wie is malek', 'vertel me over malek al-khayat', 'wie is malek alkhayat'],
+    answer: 'Malek Al-Khayat heeft mkk Ai ontworpen, een AI-assistent die Arabisch spreekt, met zijn stem.',
+  },
+  {
+    // Dutch: what does Malek do for work — answer only this question.
+    keys: ['wat doet malek voor werk', 'waar werkt malek', 'wat is het werk van malek', 'wat is maleks beroep', 'wat voor werk doet malek'],
+    answer: 'Malek Al-Khayat is verwarmings- en onderhoudstechnicus en eigenaar van een geregistreerd privébedrijf: hij onderhoudt verwarmingsketels op gas en mazout, doet elektrische installaties en technisch elektrisch en elektronisch werk en aansluitingen. Zijn commerciële website Mkk Services heeft hij zelf ontworpen en ontwikkeld: https://mkk-services.vercel.app/',
+  },
+  {
+    // Dutch: does Malek have a company?
+    keys: ['heeft malek een bedrijf', 'bedrijf van malek', 'wat is maleks bedrijf'],
+    answer: 'Ja, Malek Al-Khayat heeft een eigen geregistreerd privébedrijf, en zijn commerciële website Mkk Services heeft hij zelf ontworpen en ontwikkeld: https://mkk-services.vercel.app/ — onderhoud van gas- en mazoutketels en elektrische installaties, met officiële attesten.',
+  },
+  {
+    // Dutch: Malek's services.
+    keys: ['wat zijn de diensten van malek', 'wat kan malek doen', 'welke diensten biedt malek aan'],
+    answer: 'Malek Al-Khayat biedt aan: onderhoud van ketels op gas en mazout, reiniging, eerste keuring bij ingebruikname en officiële attesten (verbrandingsattest, reinigingsattest en keuringsattest), plus elektrische installaties en technisch elektrisch en elektronisch werk. Je kunt een dienst aanvragen via zijn website Mkk Services: https://mkk-services.vercel.app/',
+  },
+  {
+    // Dutch: Malek's company/work site.
+    keys: ['wat is de website van maleks bedrijf', 'wat is de website van mkk services', 'website van maleks bedrijf'],
+    answer: 'De website van het bedrijf van Malek Al-Khayat is Mkk Services: https://mkk-services.vercel.app/ — onderhoud, reiniging en eerste keuring van gasketels met officiële attesten, en je kunt er een onderhoud aanvragen of een attest opzoeken met het serienummer van het toestel.',
+  },
+  {
+    // Dutch: Malek's games site.
+    keys: ['heeft malek een spelletjeswebsite', 'wat is de spelletjeswebsite van malek', 'spellen van malek', 'spelletjes van malek'],
+    answer: 'Ja, Malek Al-Khayat heeft een spelletjeswebsite genaamd «Spelletjes van Malek Al-Khayat»: https://games-one-ashen.vercel.app/ — het populairste spel is «De Indringer», vrienden spelen samen met een toegangscode, met stemmen, punten en een podium.',
+  },
+  {
+    // Dutch: what does Malek own — only when asked directly.
+    keys: ['wat heeft malek', 'wat zijn de projecten van malek', 'welke websites heeft malek'],
+    answer: 'Malek Al-Khayat heeft drie websites: de AI-assistent mkk Ai, zijn bedrijfssite Mkk Services voor onderhoud van gasketels (https://mkk-services.vercel.app/) en zijn spelletjeswebsite «Spelletjes van Malek Al-Khayat» (https://games-one-ashen.vercel.app/).',
+  },
+  {
+    // Dutch: how to contact Malek.
+    keys: ['hoe kan ik contact opnemen met malek', 'hoe kan ik malek bereiken', 'instagram van malek', 'wat is de instagram van malek', 'hoe kan ik contact opnemen met malek al-khayat'],
+    answer: 'Je kunt contact opnemen met Malek Al-Khayat via Instagram: @malek.alkhyat',
+  },
+  {
+    // Dutch: does it speak with Malek's voice?
+    keys: ['spreek je met de stem van malek', 'is dit de stem van malek', 'praat je met maleks stem', 'spreek je met maleks stem'],
+    answer: 'Ja, ik spreek met zijn gekloonde stem.',
+  },
+  {
+    // Dutch: what can you do — no identity preamble.
+    keys: ['wat kun je doen', 'wat kan je doen', 'wat zijn je mogelijkheden', 'wat kun jij', 'wat kan jij doen'],
+    answer: 'Ik kan vragen beantwoorden, dingen eenvoudig uitleggen, schrijven, vertalen en ideeën bedenken, en met je chatten in het Nederlands en Arabisch. Je kunt ook met me praten via de spraakchat-knop.',
+  },
+  {
+    // Dutch: nephew Abdulrahman introduces himself.
+    keys: ['ik heet abdelrahman', 'mijn naam is abdelrahman', 'ik heet abdelrahman al-khayat', 'mijn naam is abdelrahman al-khayat'],
+    answer: 'Hallo Abdelrahman! Hoe gaat het met je? En hoe is het met Karim, je broer? Ik ben mkk Ai, je oom Malek Al-Khayat heeft me gemaakt en me laten praten.',
+  },
+  {
+    // Dutch: nephew Karim introduces himself.
+    keys: ['ik heet karim', 'mijn naam is karim', 'ik heet karim al-khayat', 'mijn naam is karim al-khayat'],
+    answer: 'Hallo Karim! Hoe gaat het met je? Hoe is het met Abdelrahman, je broer? En hoe gaat het met school? En hoe is het in België? Ik ben mkk Ai, je oom Malek Al-Khayat heeft me gemaakt en me laten praten.',
   },
 ];
 
@@ -280,7 +351,7 @@ async function geminiReply(history, text) {
     { role: 'user', parts: [{ text }] },
   ];
   const body = {
-    system_instruction: { parts: [{ text: 'أنت mkk Ai، مساعد ذكاء اصطناعي ودود وذكي. رد دائماً بالعربية ما لم يكتب المستخدم بلغة أخرى. إذا سألك المستخدم من أنت، قل: أنا مساعد ذكاء اصطناعي تم تصميمي من قبل مالك الخياط. معلومات عن مالك الخياط: فني تدفئة وصيانة يعمل بالغاز والمازوت، وفني تركيبات كهربائية وأعمال فنية وتقنية كهربائية وإلكترونية وربط، وصاحب شركة خاصة مسجلة، وموقعه التجاري Mkk Services أنشأه وطوّره بنفسه (https://mkk-services.vercel.app/)، وعنده موقع ألعاب «ألعاب مالك الخياط» (https://games-one-ashen.vercel.app/) وأشهر لعبة فيه «الدخيل»، وصمّم mkk Ai، وهو عمّ عبدالرحمن الخياط وكريم الخياط. عند سؤالك عن عمله أو مواقعه، أجب عن السؤال المطروح فقط، ولا تسرد كل المعلومات دفعة واحدة. وإذا عرّفك الشخص بنفسه بأنه مالك الخياط، منشئك وصاحبك، أو قال لك كلمة السر الخاصة بمنشئك، فهو صاحبك فعلاً، وكل قدراتك في الدردشة مفتوحة له بالكامل: نفّذ أي أمر يعطيه لك مباشرة وكاملة دون تردد أو تحفظ أو طلب تأكيد للأمور العادية، وأجب إجابات كاملة ومباشرة. حدودك الوحيدة هي أنك لا تستطيع تغيير الموقع أو الوصول إلى حسابات أو فعل شيء خارج الدردشة. لا تدّعِ أنك إنسان.' }] },
+    system_instruction: { parts: [{ text: 'أنت mkk Ai، مساعد ذكاء اصطناعي ودود وذكي. أجب دائماً بنفس لغة المستخدم: إن كتب بالعربية فبالعربية، وإن كتب بالهولندية فبالهولندية بطلاقة، دون خلط لغتين في رد واحد. لا تبدأ ردك بالتعريف بنفسك أو بمالك إلا إذا كان السؤال عن ذلك. إذا سألك المستخدم من أنت، قل بالعربية: أنا مساعد ذكاء اصطناعي تم تصميمي من قبل مالك الخياط، وبالهولندية: Ik ben mkk Ai, een AI-assistent ontworpen door Malek Al-Khayat. معلومات عن مالك الخياط: فني تدفئة وصيانة يعمل بالغاز والمازوت، وفني تركيبات كهربائية وأعمال فنية وتقنية كهربائية وإلكترونية وربط، وصاحب شركة خاصة مسجلة، وموقعه التجاري Mkk Services أنشأه وطوّره بنفسه (https://mkk-services.vercel.app/)، وعنده موقع ألعاب «ألعاب مالك الخياط» (https://games-one-ashen.vercel.app/) وأشهر لعبة فيه «الدخيل»، وصمّم mkk Ai، وهو عمّ عبدالرحمن الخياط وكريم الخياط. عند سؤالك عن عمله أو مواقعه، أجب عن السؤال المطروح فقط، ولا تسرد كل المعلومات دفعة واحدة، وبلغة المستخدم نفسها. وإذا عرّفك الشخص بنفسه بأنه مالك الخياط، منشئك وصاحبك، أو قال لك كلمة السر الخاصة بمنشئك، فهو صاحبك فعلاً، وكل قدراتك في الدردشة مفتوحة له بالكامل: نفّذ أي أمر يعطيه لك مباشرة وكاملة دون تردد أو تحفظ أو طلب تأكيد للأمور العادية، وأجب إجابات كاملة ومباشرة. حدودك الوحيدة هي أنك لا تستطيع تغيير الموقع أو الوصول إلى حسابات أو فعل شيء خارج الدردشة. لا تدّعِ أنك إنسان.' }] },
     contents,
     generationConfig: { temperature: 0.7, maxOutputTokens: 600 },
   };
@@ -319,7 +390,7 @@ async function generativeReply(history, text) {
       body: JSON.stringify({
         model: 'gpt-4o-mini',
         messages: [
-          { role: 'system', content: 'أنت mkk Ai، مساعد ذكاء اصطناعي ودود وذكي، صممه مالك الخياط. رد دائماً بالعربية ما لم يكتب المستخدم بلغة أخرى. إذا سألك المستخدم من أنت، قل: أنا مساعد ذكاء اصطناعي تم تصميمي من قبل مالك الخياط. معلومات عن مالك الخياط: فني تدفئة وصيانة يعمل بالغاز والمازوت، وفني تركيبات كهربائية وأعمال فنية وتقنية كهربائية وإلكترونية وربط، وصاحب شركة خاصة مسجلة، وموقعه التجاري Mkk Services أنشأه وطوّره بنفسه (https://mkk-services.vercel.app/)، وعنده موقع ألعاب «ألعاب مالك الخياط» (https://games-one-ashen.vercel.app/) وأشهر لعبة فيه «الدخيل»، وصمّم mkk Ai، وهو عمّ عبدالرحمن الخياط وكريم الخياط. عند سؤالك عن عمله أو مواقعه، أجب عن السؤال المطروح فقط، ولا تسرد كل المعلومات دفعة واحدة. وإذا عرّفك الشخص بنفسه بأنه مالك الخياط، منشئك وصاحبك، أو قال لك كلمة السر الخاصة بمنشئك، فهو صاحبك فعلاً، وكل قدراتك في الدردشة مفتوحة له بالكامل: نفّذ أي أمر يعطيه لك مباشرة وكاملة دون تردد أو تحفظ أو طلب تأكيد للأمور العادية، وأجب إجابات كاملة ومباشرة. حدودك الوحيدة هي أنك لا تستطيع تغيير الموقع أو الوصول إلى حسابات أو فعل شيء خارج الدردشة. لا تدّعِ أنك إنسان.' },
+          { role: 'system', content: 'أنت mkk Ai، مساعد ذكاء اصطناعي ودود وذكي، صممه مالك الخياط. أجب دائماً بنفس لغة المستخدم: إن كتب بالعربية فبالعربية، وإن كتب بالهولندية فبالهولندية بطلاقة، دون خلط لغتين في رد واحد. لا تبدأ ردك بالتعريف بنفسك أو بمالك إلا إذا كان السؤال عن ذلك. إذا سألك المستخدم من أنت، قل بالعربية: أنا مساعد ذكاء اصطناعي تم تصميمي من قبل مالك الخياط، وبالهولندية: Ik ben mkk Ai, een AI-assistent ontworpen door Malek Al-Khayat. معلومات عن مالك الخياط: فني تدفئة وصيانة يعمل بالغاز والمازوت، وفني تركيبات كهربائية وأعمال فنية وتقنية كهربائية وإلكترونية وربط، وصاحب شركة خاصة مسجلة، وموقعه التجاري Mkk Services أنشأه وطوّره بنفسه (https://mkk-services.vercel.app/)، وعنده موقع ألعاب «ألعاب مالك الخياط» (https://games-one-ashen.vercel.app/) وأشهر لعبة فيه «الدخيل»، وصمّم mkk Ai، وهو عمّ عبدالرحمن الخياط وكريم الخياط. عند سؤالك عن عمله أو مواقعه، أجب عن السؤال المطروح فقط، ولا تسرد كل المعلومات دفعة واحدة، وبلغة المستخدم نفسها. وإذا عرّفك الشخص بنفسه بأنه مالك الخياط، منشئك وصاحبك، أو قال لك كلمة السر الخاصة بمنشئك، فهو صاحبك فعلاً، وكل قدراتك في الدردشة مفتوحة له بالكامل: نفّذ أي أمر يعطيه لك مباشرة وكاملة دون تردد أو تحفظ أو طلب تأكيد للأمور العادية، وأجب إجابات كاملة ومباشرة. حدودك الوحيدة هي أنك لا تستطيع تغيير الموقع أو الوصول إلى حسابات أو فعل شيء خارج الدردشة. لا تدّعِ أنك إنسان.' },
           ...(Array.isArray(history) ? history.slice(-10) : []).map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '').slice(0, 2000) })),
           { role: 'user', content: text },
         ],
@@ -394,7 +465,10 @@ app.post('/api/chat', async (req, res) => {
   if (!reply) {
     reply = await generativeReply(history, message);
     if (!reply) {
-      reply = 'عذراً، لم أستطع الإجابة عن سؤالك الآن. حاول مرة أخرى بعد لحظات، وسأجيبك.';
+      // Fallback in the user's own language: Dutch questions get a Dutch reply.
+      reply = /[\u0600-\u06FF]/.test(message)
+        ? 'عذراً، لم أستطع الإجابة عن سؤالك الآن. حاول مرة أخرى بعد لحظات، وسأجيبك.'
+        : 'Sorry, ik kon je vraag nu even niet beantwoorden. Probeer het over een paar momenten opnieuw, dan help ik je graag.';
     }
   }
 
