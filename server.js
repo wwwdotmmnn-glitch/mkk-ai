@@ -684,15 +684,15 @@ app.post('/api/visits', async (req, res) => {
   if (!conversationId) {
     const created = await ensureConversation(body.visitorName);
     conversationId = created.id;
-    if (!created.id) return res.json({ ok: true, saved: false, reason: created.reason, detail: created.detail || null, conversationId: null });
+    if (!created.id) return res.json({ ok: true, saved: false, reason: created.reason, conversationId: null });
   } else {
     // Client-generated id (the chat answers before saving now): make sure
     // the conversation row exists before attaching messages to it.
     const created = await ensureConversation(body.visitorName, conversationId);
-    if (!created.id) return res.json({ ok: true, saved: false, reason: created.reason, detail: created.detail || null, conversationId });
+    if (!created.id) return res.json({ ok: true, saved: false, reason: created.reason, conversationId });
   }
   const saved = await saveMessages(conversationId, body.messages);
-  res.json({ ok: true, saved: saved.saved, reason: saved.saved ? null : saved.reason, detail: saved.saved ? null : (saved.detail || null), conversationId });
+  res.json({ ok: true, saved: saved.saved, reason: saved.saved ? null : saved.reason, conversationId });
 });
 
 // POST /api/voice  { text }  -> audio/mpeg (ElevenLabs, server-side only)
