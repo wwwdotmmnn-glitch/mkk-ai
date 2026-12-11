@@ -13,11 +13,15 @@
 //   ELEVENLABS_API_KEY, ELEVENLABS_VOICE_ID, ELEVENLABS_MODEL_ID
 //   OPENAI_API_KEY (optional — generative replies; without it the server
 //     answers with preset answers + a clear fallback message)
+//   ADMIN_TOKEN (optional — protects /api/recent and /api/forwarded so
+//     Muse can read visitor chats; never in code, Vercel only)
+//   ADMIN_PATH + ADMIN_USERNAME + ADMIN_PASSWORD (optional — secret admin
+//     page at /<ADMIN_PATH> with owner login; see the admin section below)
 //   PORT (default 3000)
 
 const express = require('express');
 const path = require('path');
-const { randomUUID } = require('crypto');
+const { randomUUID, createHash, createHmac, timingSafeEqual } = require('crypto');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -571,164 +575,298 @@ app.post('/api/chat', async (req, res) => {
   res.json({ ok: true, reply, preset, conversationId, saved: saved.saved, savedReason: saved.saved ? null : saved.reason, forwarded });
 });
 
-// GET /api/forwarded?token=ADMIN_TOKEN
-// قائمة الأسئلة الموصَّلة إلى مالك بحالة new، ليقرأها مالك في تطبيق Muse.
-// محمية برمز ADMIN_TOKEN (متغير بيئة في Vercel)، ولا تعرض أي مفتاح.
-// POST /api/forwarded/:id/read?token=... — تعليم السؤال كمقروء.
-app.get('/api/forwarded', async (req, res) => {
-  const token = req.query && req.query.token;
-  if (!process.env.ADMIN_TOKEN || token !== process.env.ADMIN_TOKEN) {
-    return res.status(403).json({ ok: false, error: 'غير مصرّح.' });
-  }
-  // Direct Postgres path (no API keys).
+// ---------------------------------------------------------------------------
+// Visitor chats / forwarded questions — shared data operations
+// ---------------------------------------------------------------------------
+// Used by both the ADMIN_TOKEN endpoints (so Muse can read chats) and the
+// secret admin page (owner session login). Direct Postgres when
+// DATABASE_URL is set, Supabase REST otherwise. Each returns
+// { ok:true, ... } or { ok:false, status, error }.
+async function listForwardedQuestions() {
   if (process.env.DATABASE_URL) {
     try {
       const r = await getPgPool().query("SELECT id, question, visitor_name, created_at, status FROM public.forwarded_questions WHERE status = 'new' ORDER BY created_at DESC");
-      return res.json({ ok: true, questions: r.rows });
+      return { ok: true, questions: r.rows };
     } catch (e) {
-      return res.status(502).json({ ok: false, error: 'pg_error' });
+      return { ok: false, status: 502, error: 'pg_error' };
     }
   }
   const url = supabaseUrl();
   const key = supabaseWriteKey();
-  if (!url || !key) return res.json({ ok: true, questions: [], reason: 'supabase_not_configured' });
+  if (!url || !key) return { ok: true, questions: [], reason: 'supabase_not_configured' };
   try {
     const r = await fetch(`${url}/rest/v1/forwarded_questions?status=eq.new&order=created_at.desc&select=id,question,visitor_name,created_at,status`, {
       headers: supabaseHeaders(key),
     });
-    if (!r.ok) return res.status(502).json({ ok: false, error: `Supabase ${r.status}` });
-    const rows = await r.json();
-    res.json({ ok: true, questions: rows });
+    if (!r.ok) return { ok: false, status: 502, error: `Supabase ${r.status}` };
+    return { ok: true, questions: await r.json() };
   } catch (e) {
-    res.status(502).json({ ok: false, error: 'تعذّر الوصول إلى Supabase.' });
+    return { ok: false, status: 502, error: 'تعذّر الوصول إلى Supabase.' };
   }
-});
+}
 
-app.post('/api/forwarded/:id/read', async (req, res) => {
-  const token = req.query && req.query.token;
-  if (!process.env.ADMIN_TOKEN || token !== process.env.ADMIN_TOKEN) {
-    return res.status(403).json({ ok: false, error: 'غير مصرّح.' });
-  }
-  // Direct Postgres path (no API keys).
+async function markForwardedRead(id) {
   if (process.env.DATABASE_URL) {
     try {
-      await getPgPool().query("UPDATE public.forwarded_questions SET status = 'read' WHERE id = $1", [req.params.id]);
-      return res.json({ ok: true });
+      await getPgPool().query("UPDATE public.forwarded_questions SET status = 'read' WHERE id = $1", [id]);
+      return { ok: true };
     } catch (e) {
-      return res.status(502).json({ ok: false, error: 'pg_error' });
+      return { ok: false, status: 502, error: 'pg_error' };
     }
   }
   const url = supabaseUrl();
   const key = supabaseWriteKey();
-  if (!url || !key) return res.status(503).json({ ok: false, error: 'supabase_not_configured' });
+  if (!url || !key) return { ok: false, status: 503, error: 'supabase_not_configured' };
   try {
-    const r = await fetch(`${url}/rest/v1/forwarded_questions?id=eq.${encodeURIComponent(req.params.id)}`, {
+    const r = await fetch(`${url}/rest/v1/forwarded_questions?id=eq.${encodeURIComponent(id)}`, {
       method: 'PATCH',
       headers: supabaseHeaders(key),
       body: JSON.stringify({ status: 'read' }),
     });
-    if (!r.ok) return res.status(502).json({ ok: false, error: `Supabase ${r.status}` });
-    res.json({ ok: true });
+    if (!r.ok) return { ok: false, status: 502, error: `Supabase ${r.status}` };
+    return { ok: true };
   } catch (e) {
-    res.status(502).json({ ok: false, error: 'تعذّر الوصول إلى Supabase.' });
+    return { ok: false, status: 502, error: 'تعذّر الوصول إلى Supabase.' };
   }
-});
+}
 
-// GET /api/recent?token=ADMIN_TOKEN
-// أحدث محادثات الزوار مع رسائلها، ليقرأها مالك في تطبيق Muse بدل الدخول إلى
-// Supabase. محمية برمز ADMIN_TOKEN، وتقرأ عبر service_role من الخادم فقط.
-// DELETE /api/recent/:id?token=... — حذف محادثة واحدة ورسائلها.
-// POST /api/recent/delete-all?token=... — حذف كل المحادثات المحفوظة.
-app.get('/api/recent', async (req, res) => {
-  const token = req.query && req.query.token;
-  if (!process.env.ADMIN_TOKEN || token !== process.env.ADMIN_TOKEN) {
-    return res.status(403).json({ ok: false, error: 'غير مصرّح.' });
-  }
-  // Direct Postgres path (no API keys).
+async function listRecentConversations(limitRaw) {
+  const limit = Math.min(parseInt(limitRaw || '20', 10) || 20, 50);
   if (process.env.DATABASE_URL) {
     try {
-      const limit = Math.min(parseInt(req.query.limit || '20', 10) || 20, 50);
       const convs = await getPgPool().query('SELECT id, visitor_name, created_at FROM public.visitor_conversations ORDER BY created_at DESC LIMIT $1', [limit]);
       const rows = convs.rows;
-      if (!rows.length) return res.json({ ok: true, conversations: [] });
+      if (!rows.length) return { ok: true, conversations: [] };
       const ids = rows.map((r) => r.id);
       const msgs = await getPgPool().query('SELECT id, conversation_id, role, content, created_at FROM public.visitor_messages WHERE conversation_id = ANY($1) ORDER BY created_at ASC', [ids]);
       const byConv = {};
       for (const m of msgs.rows) (byConv[m.conversation_id] = byConv[m.conversation_id] || []).push(m);
-      return res.json({ ok: true, conversations: rows.map((c) => ({ ...c, messages: byConv[c.id] || [] })) });
+      return { ok: true, conversations: rows.map((c) => ({ ...c, messages: byConv[c.id] || [] })) };
     } catch (e) {
-      return res.status(502).json({ ok: false, error: 'pg_error' });
+      return { ok: false, status: 502, error: 'pg_error' };
     }
   }
   const url = supabaseUrl();
   const key = supabaseWriteKey();
-  if (!url || !key) return res.json({ ok: true, conversations: [], reason: 'supabase_not_configured' });
+  if (!url || !key) return { ok: true, conversations: [], reason: 'supabase_not_configured' };
   try {
-    const limit = Math.min(parseInt(req.query.limit || '20', 10) || 20, 50);
     const convs = await fetch(`${url}/rest/v1/visitor_conversations?order=created_at.desc&limit=${limit}&select=id,visitor_name,created_at`, {
       headers: supabaseHeaders(key),
     });
-    if (!convs.ok) return res.status(502).json({ ok: false, error: `Supabase ${convs.status}` });
+    if (!convs.ok) return { ok: false, status: 502, error: `Supabase ${convs.status}` };
     const rows = await convs.json();
-    if (!rows.length) return res.json({ ok: true, conversations: [] });
+    if (!rows.length) return { ok: true, conversations: [] };
     const ids = rows.map((r) => r.id).join(',');
     const msgs = await fetch(`${url}/rest/v1/visitor_messages?conversation_id=in.(${ids})&order=created_at.asc&select=id,conversation_id,role,content,created_at`, {
       headers: supabaseHeaders(key),
     });
-    if (!msgs.ok) return res.status(502).json({ ok: false, error: `Supabase ${msgs.status}` });
+    if (!msgs.ok) return { ok: false, status: 502, error: `Supabase ${msgs.status}` };
     const all = await msgs.json();
     const byConv = {};
     for (const m of all) (byConv[m.conversation_id] = byConv[m.conversation_id] || []).push(m);
-    res.json({ ok: true, conversations: rows.map((c) => ({ ...c, messages: byConv[c.id] || [] })) });
+    return { ok: true, conversations: rows.map((c) => ({ ...c, messages: byConv[c.id] || [] })) };
   } catch (e) {
-    res.status(502).json({ ok: false, error: 'تعذّر الوصول إلى Supabase.' });
+    return { ok: false, status: 502, error: 'تعذّر الوصول إلى Supabase.' };
   }
-});
+}
 
-app.delete('/api/recent/:id', async (req, res) => {
-  const token = req.query && req.query.token;
-  if (!process.env.ADMIN_TOKEN || token !== process.env.ADMIN_TOKEN) {
-    return res.status(403).json({ ok: false, error: 'غير مصرّح.' });
-  }
-  // Direct Postgres path (no API keys).
+async function deleteConversationById(id) {
   if (process.env.DATABASE_URL) {
     try {
-      await getPgPool().query('DELETE FROM public.visitor_messages WHERE conversation_id = $1', [req.params.id]);
-      await getPgPool().query('DELETE FROM public.visitor_conversations WHERE id = $1', [req.params.id]);
-      return res.json({ ok: true, deleted: true });
+      await getPgPool().query('DELETE FROM public.visitor_messages WHERE conversation_id = $1', [id]);
+      await getPgPool().query('DELETE FROM public.visitor_conversations WHERE id = $1', [id]);
+      return { ok: true, deleted: true };
     } catch (e) {
-      return res.status(502).json({ ok: false, error: 'pg_error' });
+      return { ok: false, status: 502, error: 'pg_error' };
     }
   }
-  const id = encodeURIComponent(req.params.id);
-  const delMsgs = await supabaseRequest(`/rest/v1/visitor_messages?conversation_id=eq.${id}`, { method: 'DELETE' });
-  if (!delMsgs.ok) return res.status(502).json({ ok: false, error: `Supabase ${delMsgs.status}` });
-  const delConv = await supabaseRequest(`/rest/v1/visitor_conversations?id=eq.${id}`, { method: 'DELETE' });
-  if (!delConv.ok) return res.status(502).json({ ok: false, error: `Supabase ${delConv.status}` });
-  res.json({ ok: true, deleted: true });
-});
+  const eid = encodeURIComponent(id);
+  const delMsgs = await supabaseRequest(`/rest/v1/visitor_messages?conversation_id=eq.${eid}`, { method: 'DELETE' });
+  if (!delMsgs.ok) return { ok: false, status: 502, error: `Supabase ${delMsgs.status}` };
+  const delConv = await supabaseRequest(`/rest/v1/visitor_conversations?id=eq.${eid}`, { method: 'DELETE' });
+  if (!delConv.ok) return { ok: false, status: 502, error: `Supabase ${delConv.status}` };
+  return { ok: true, deleted: true };
+}
 
-app.post('/api/recent/delete-all', async (req, res) => {
-  const token = req.query && req.query.token;
-  if (!process.env.ADMIN_TOKEN || token !== process.env.ADMIN_TOKEN) {
-    return res.status(403).json({ ok: false, error: 'غير مصرّح.' });
-  }
-  // Direct Postgres path (no API keys).
+async function deleteAllConversations() {
   if (process.env.DATABASE_URL) {
     try {
       await getPgPool().query('DELETE FROM public.visitor_messages');
       await getPgPool().query('DELETE FROM public.visitor_conversations');
-      return res.json({ ok: true, deleted: true });
+      return { ok: true, deleted: true };
     } catch (e) {
-      return res.status(502).json({ ok: false, error: 'pg_error' });
+      return { ok: false, status: 502, error: 'pg_error' };
     }
   }
   const delMsgs = await supabaseRequest('/rest/v1/visitor_messages?id=neq.0', { method: 'DELETE' });
-  if (!delMsgs.ok) return res.status(502).json({ ok: false, error: `Supabase ${delMsgs.status}` });
+  if (!delMsgs.ok) return { ok: false, status: 502, error: `Supabase ${delMsgs.status}` };
   const delConv = await supabaseRequest('/rest/v1/visitor_conversations?id=neq.00000000-0000-0000-0000-000000000000', { method: 'DELETE' });
-  if (!delConv.ok) return res.status(502).json({ ok: false, error: `Supabase ${delConv.status}` });
-  res.json({ ok: true, deleted: true });
+  if (!delConv.ok) return { ok: false, status: 502, error: `Supabase ${delConv.status}` };
+  return { ok: true, deleted: true };
+}
+
+function sendOpResult(res, result) {
+  if (!result.ok) return res.status(result.status || 502).json({ ok: false, error: result.error });
+  const { ok, status, ...rest } = result;
+  return res.json({ ok: true, ...rest });
+}
+
+// GET /api/forwarded?token=ADMIN_TOKEN
+// قائمة الأسئلة الموصَّلة إلى مالك بحالة new، ليقرأها مالك في تطبيق Muse.
+// محمية برمز ADMIN_TOKEN (متغير بيئة في Vercel)، ولا تعرض أي مفتاح.
+// POST /api/forwarded/:id/read?token=... — تعليم السؤال كمقروء.
+// GET /api/recent?token=ADMIN_TOKEN — أحدث محادثات الزوار مع رسائلها.
+// DELETE /api/recent/:id?token=... — حذف محادثة واحدة ورسائلها.
+// POST /api/recent/delete-all?token=... — حذف كل المحادثات المحفوظة.
+function hasAdminToken(req) {
+  const token = req.query && req.query.token;
+  return Boolean(process.env.ADMIN_TOKEN) && token === process.env.ADMIN_TOKEN;
+}
+function requireAdminToken(req, res, next) {
+  if (!hasAdminToken(req)) return res.status(403).json({ ok: false, error: 'غير مصرّح.' });
+  next();
+}
+
+app.get('/api/forwarded', requireAdminToken, async (req, res) => {
+  sendOpResult(res, await listForwardedQuestions());
 });
+
+app.post('/api/forwarded/:id/read', requireAdminToken, async (req, res) => {
+  sendOpResult(res, await markForwardedRead(req.params.id));
+});
+
+app.get('/api/recent', requireAdminToken, async (req, res) => {
+  sendOpResult(res, await listRecentConversations(req.query.limit));
+});
+
+app.delete('/api/recent/:id', requireAdminToken, async (req, res) => {
+  sendOpResult(res, await deleteConversationById(req.params.id));
+});
+
+app.post('/api/recent/delete-all', requireAdminToken, async (req, res) => {
+  sendOpResult(res, await deleteAllConversations());
+});
+
+// ---------------------------------------------------------------------------
+// Secret admin page (owner login)
+// ---------------------------------------------------------------------------
+// When ADMIN_PATH (a secret word only مالك knows), ADMIN_USERNAME and
+// ADMIN_PASSWORD are set in Vercel, the admin page lives at /<ADMIN_PATH>
+// and nowhere else: it is not linked from the site, /admin does not exist,
+// and visitors cannot even attempt to log in. Login attempts are limited
+// and the session is a signed httpOnly cookie scoped to the secret path.
+// The page file (admin.html) sits outside public/ so static serving never
+// exposes it at a guessable address.
+const ADMIN_PATH = (process.env.ADMIN_PATH || '').trim();
+const adminEnabled = /^[A-Za-z0-9_-]{6,64}$/.test(ADMIN_PATH)
+  && Boolean(process.env.ADMIN_USERNAME)
+  && Boolean(process.env.ADMIN_PASSWORD);
+
+function sha256Hex(s) {
+  return createHash('sha256').update(String(s)).digest('hex');
+}
+function safeEqual(a, b) {
+  return timingSafeEqual(Buffer.from(sha256Hex(a)), Buffer.from(sha256Hex(b)));
+}
+function sessionKey() {
+  return sha256Hex('mkk-admin-session:' + process.env.ADMIN_PASSWORD);
+}
+function makeSessionValue() {
+  const exp = String(Date.now() + 7 * 24 * 60 * 60 * 1000);
+  const sig = createHmac('sha256', sessionKey()).update(exp).digest('hex');
+  return `${exp}.${sig}`;
+}
+function hasValidSession(req) {
+  const cookie = (req.headers && req.headers.cookie) || '';
+  const m = cookie.match(/(?:^|;\s*)mkk_admin=([^;]+)/);
+  if (!m) return false;
+  const parts = decodeURIComponent(m[1]).split('.');
+  if (parts.length !== 2) return false;
+  const exp = Number(parts[0]);
+  if (!Number.isFinite(exp) || exp < Date.now()) return false;
+  const expected = createHmac('sha256', sessionKey()).update(parts[0]).digest('hex');
+  return safeEqual(parts[1], expected);
+}
+function clientIp(req) {
+  const fwd = (req.headers && req.headers['x-forwarded-for']) || '';
+  return String(fwd).split(',')[0].trim() || (req.socket && req.socket.remoteAddress) || 'unknown';
+}
+
+// Best-effort login throttling (per server instance): 5 failures lock the
+// address out for 15 minutes. Combined with the secret path and a strong
+// password, guessing is impractical.
+const loginAttempts = new Map();
+function loginLocked(ip) {
+  const rec = loginAttempts.get(ip);
+  return Boolean(rec && rec.lockedUntil && rec.lockedUntil > Date.now());
+}
+function noteLoginFail(ip) {
+  const rec = loginAttempts.get(ip) || { fails: 0, lockedUntil: 0 };
+  rec.fails += 1;
+  if (rec.fails >= 5) {
+    rec.lockedUntil = Date.now() + 15 * 60 * 1000;
+    rec.fails = 0;
+  }
+  loginAttempts.set(ip, rec);
+}
+
+if (adminEnabled) {
+  const base = '/' + ADMIN_PATH;
+  const requireSession = (req, res, next) => {
+    if (!hasValidSession(req)) return res.status(401).json({ ok: false, error: 'غير مسجّل الدخول.' });
+    next();
+  };
+
+  app.get([base, base + '/'], (req, res) => res.sendFile(path.join(__dirname, 'admin.html')));
+
+  app.get(base + '/api/me', (req, res) => {
+    res.json({ ok: true, loggedIn: hasValidSession(req) });
+  });
+
+  app.post(base + '/login', async (req, res) => {
+    const ip = clientIp(req);
+    if (loginLocked(ip)) {
+      return res.status(429).json({ ok: false, error: 'محاولات كثيرة. انتظر قليلاً ثم حاول مجدداً.' });
+    }
+    const username = (req.body && req.body.username) || '';
+    const password = (req.body && req.body.password) || '';
+    const okUser = safeEqual(username, process.env.ADMIN_USERNAME);
+    const okPass = safeEqual(password, process.env.ADMIN_PASSWORD);
+    if (!okUser || !okPass) {
+      noteLoginFail(ip);
+      await new Promise((r) => setTimeout(r, 600));
+      return res.status(401).json({ ok: false, error: 'اسم المستخدم أو كلمة السر غير صحيحة.' });
+    }
+    loginAttempts.delete(ip);
+    res.setHeader('Set-Cookie', `mkk_admin=${makeSessionValue()}; HttpOnly; Secure; SameSite=Lax; Path=${base}; Max-Age=${7 * 24 * 60 * 60}`);
+    res.json({ ok: true });
+  });
+
+  app.post(base + '/logout', (req, res) => {
+    res.setHeader('Set-Cookie', `mkk_admin=; HttpOnly; Secure; SameSite=Lax; Path=${base}; Max-Age=0`);
+    res.json({ ok: true });
+  });
+
+  app.get(base + '/api/recent', requireSession, async (req, res) => {
+    sendOpResult(res, await listRecentConversations(req.query.limit));
+  });
+
+  app.delete(base + '/api/recent/:id', requireSession, async (req, res) => {
+    sendOpResult(res, await deleteConversationById(req.params.id));
+  });
+
+  app.post(base + '/api/recent/delete-all', requireSession, async (req, res) => {
+    sendOpResult(res, await deleteAllConversations());
+  });
+
+  app.get(base + '/api/forwarded', requireSession, async (req, res) => {
+    sendOpResult(res, await listForwardedQuestions());
+  });
+
+  app.post(base + '/api/forwarded/:id/read', requireSession, async (req, res) => {
+    sendOpResult(res, await markForwardedRead(req.params.id));
+  });
+}
 
 // POST /api/visits  { conversationId?, visitorName?, messages: [{role, content}] }
 // Explicit save endpoint used by the client as well. Never fails the chat.

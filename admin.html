@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>لوحة تحكم mkk Ai</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #0f1220; color: #eef0ff; }
+  header { background: #171b31; padding: 16px 20px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #262c4d; position: sticky; top: 0; }
+  header h1 { font-size: 20px; margin: 0; }
+  main { max-width: 860px; margin: 0 auto; padding: 20px 16px 60px; }
+  .card { background: #171b31; border: 1px solid #262c4d; border-radius: 14px; padding: 18px; margin-bottom: 16px; }
+  h2 { font-size: 17px; margin: 0 0 14px; }
+  label { display: block; margin-bottom: 6px; font-size: 14px; color: #b9bfe6; }
+  input { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid #333a63; background: #0f1220; color: #eef0ff; font-size: 16px; margin-bottom: 14px; }
+  button { cursor: pointer; border: 0; border-radius: 10px; padding: 11px 18px; font-size: 15px; font-weight: 600; }
+  .primary { background: #6c4cf1; color: #fff; width: 100%; }
+  .ghost { background: #232946; color: #eef0ff; }
+  .danger { background: #3a1f2e; color: #ff8fab; }
+  .small { padding: 8px 14px; font-size: 14px; }
+  .error { color: #ff8fab; min-height: 22px; margin: 0 0 10px; font-size: 14px; }
+  .muted { color: #9aa3cf; font-size: 14px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .conv { border-top: 1px solid #262c4d; padding: 14px 0; }
+  .conv:first-of-type { border-top: 0; }
+  .conv-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .conv-name { font-weight: 700; font-size: 16px; }
+  .conv-meta { color: #9aa3cf; font-size: 13px; margin-top: 2px; }
+  .msgs { margin-top: 12px; display: none; }
+  .msgs.open { display: block; }
+  .msg { padding: 10px 14px; border-radius: 12px; margin-bottom: 8px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
+  .msg.user { background: #232946; }
+  .msg.assistant { background: #1d2b26; }
+  .msg .who { font-size: 12px; color: #9aa3cf; display: block; margin-bottom: 4px; }
+  .q { border-top: 1px solid #262c4d; padding: 14px 0; }
+  .q:first-of-type { border-top: 0; }
+  .q-text { font-size: 16px; line-height: 1.7; margin: 6px 0 10px; white-space: pre-wrap; word-break: break-word; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>لوحة تحكم mkk Ai</h1>
+  <button id="logoutBtn" class="ghost small hidden">تسجيل الخروج</button>
+</header>
+<main>
+  <!-- Login -->
+  <section id="loginView" class="card hidden">
+    <h2>تسجيل الدخول</h2>
+    <p id="loginError" class="error"></p>
+    <label for="username">اسم المستخدم</label>
+    <input id="username" autocomplete="username" dir="ltr">
+    <label for="password">كلمة السر</label>
+    <input id="password" type="password" autocomplete="current-password" dir="ltr">
+    <button id="loginBtn" class="primary">تسجيل الدخول</button>
+  </section>
+
+  <!-- Dashboard -->
+  <div id="dashView" class="hidden">
+    <section class="card">
+      <h2>الأسئلة الموصَّلة إليك</h2>
+      <div id="questions"><p class="muted">جارٍ التحميل…</p></div>
+    </section>
+
+    <section class="card">
+      <div class="row">
+        <h2 style="margin:0">دردشات الزوار</h2>
+        <div>
+          <button id="refreshBtn" class="ghost small">تحديث</button>
+          <button id="deleteAllBtn" class="danger small">حذف كل الدردشات</button>
+        </div>
+      </div>
+      <div id="conversations" style="margin-top:10px"><p class="muted">جارٍ التحميل…</p></div>
+    </section>
+  </div>
+</main>
+
+<script>
+  var base = location.pathname.replace(/\/$/, '');
+  var $ = function (id) { return document.getElementById(id); };
+
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  function fmtDate(iso) {
+    try {
+      return new Date(iso).toLocaleString('ar', { dateStyle: 'medium', timeStyle: 'short' });
+    } catch (e) { return iso || ''; }
+  }
+  function api(path, opts) {
+    return fetch(base + path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts || {}))
+      .then(function (r) { return r.json().then(function (j) { return { status: r.status, body: j }; }); });
+  }
+
+  function showLogin() {
+    $('loginView').classList.remove('hidden');
+    $('dashView').classList.add('hidden');
+    $('logoutBtn').classList.add('hidden');
+  }
+  function showDash() {
+    $('loginView').classList.add('hidden');
+    $('dashView').classList.remove('hidden');
+    $('logoutBtn').classList.remove('hidden');
+    loadAll();
+  }
+
+  function loadQuestions() {
+    return api('/api/forwarded').then(function (r) {
+      var box = $('questions');
+      if (r.status === 401) { showLogin(); return; }
+      var qs = (r.body && r.body.questions) || [];
+      if (!qs.length) { box.innerHTML = '<p class="muted">لا أسئلة جديدة.</p>'; return; }
+      box.innerHTML = qs.map(function (q) {
+        return '<div class="q">' +
+          '<div class="conv-meta">' + esc(q.visitor_name || 'زائر') + ' — ' + esc(fmtDate(q.created_at)) + '</div>' +
+          '<div class="q-text">' + esc(q.question) + '</div>' +
+          '<button class="ghost small" data-read="' + esc(q.id) + '">تمت القراءة</button>' +
+        '</div>';
+      }).join('');
+      Array.prototype.forEach.call(box.querySelectorAll('[data-read]'), function (btn) {
+        btn.addEventListener('click', function () {
+          api('/api/forwarded/' + encodeURIComponent(btn.getAttribute('data-read')) + '/read', { method: 'POST' })
+            .then(loadQuestions);
+        });
+      });
+    }).catch(function () {
+      $('questions').innerHTML = '<p class="muted">تعذّر التحميل.</p>';
+    });
+  }
+
+  function loadConversations() {
+    return api('/api/recent?limit=50').then(function (r) {
+      var box = $('conversations');
+      if (r.status === 401) { showLogin(); return; }
+      var convs = (r.body && r.body.conversations) || [];
+      if (!convs.length) { box.innerHTML = '<p class="muted">لا دردشات محفوظة بعد.</p>'; return; }
+      box.innerHTML = convs.map(function (c) {
+        var msgs = (c.messages || []).map(function (m) {
+          var who = m.role === 'assistant' ? 'mkk Ai' : 'الزائر';
+          return '<div class="msg ' + (m.role === 'assistant' ? 'assistant' : 'user') + '">' +
+            '<span class="who">' + who + ' — ' + esc(fmtDate(m.created_at)) + '</span>' + esc(m.content) + '</div>';
+        }).join('');
+        return '<div class="conv">' +
+          '<div class="conv-head"><div>' +
+            '<div class="conv-name">' + esc(c.visitor_name || 'زائر') + '</div>' +
+            '<div class="conv-meta">' + esc(fmtDate(c.created_at)) + ' — ' + (c.messages || []).length + ' رسالة</div>' +
+          '</div><div>' +
+            '<button class="ghost small" data-toggle="' + esc(c.id) + '">عرض الرسائل</button> ' +
+            '<button class="danger small" data-del="' + esc(c.id) + '">حذف</button>' +
+          '</div></div>' +
+          '<div class="msgs" id="msgs-' + esc(c.id) + '">' + msgs + '</div>' +
+        '</div>';
+      }).join('');
+      Array.prototype.forEach.call(box.querySelectorAll('[data-toggle]'), function (btn) {
+        btn.addEventListener('click', function () {
+          var el = $('msgs-' + btn.getAttribute('data-toggle'));
+          var open = el.classList.toggle('open');
+          btn.textContent = open ? 'إخفاء الرسائل' : 'عرض الرسائل';
+        });
+      });
+      Array.prototype.forEach.call(box.querySelectorAll('[data-del]'), function (btn) {
+        btn.addEventListener('click', function () {
+          if (!confirm('حذف هذه المحادثة نهائياً؟')) return;
+          api('/api/recent/' + encodeURIComponent(btn.getAttribute('data-del')), { method: 'DELETE' })
+            .then(loadConversations);
+        });
+      });
+    }).catch(function () {
+      $('conversations').innerHTML = '<p class="muted">تعذّر التحميل.</p>';
+    });
+  }
+
+  function loadAll() { loadQuestions(); loadConversations(); }
+
+  $('loginBtn').addEventListener('click', function () {
+    $('loginError').textContent = '';
+    api('/login', {
+      method: 'POST',
+      body: JSON.stringify({ username: $('username').value.trim(), password: $('password').value })
+    }).then(function (r) {
+      if (r.body && r.body.ok) { $('password').value = ''; showDash(); }
+      else { $('loginError').textContent = (r.body && r.body.error) || 'تعذّر تسجيل الدخول.'; }
+    }).catch(function () { $('loginError').textContent = 'تعذّر الاتصال بالخادم.'; });
+  });
+  $('password').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('loginBtn').click(); });
+
+  $('logoutBtn').addEventListener('click', function () {
+    api('/logout', { method: 'POST' }).then(showLogin);
+  });
+  $('refreshBtn').addEventListener('click', loadAll);
+  $('deleteAllBtn').addEventListener('click', function () {
+    if (!confirm('حذف كل الدردشات المحفوظة نهائياً؟')) return;
+    api('/api/recent/delete-all', { method: 'POST' }).then(loadConversations);
+  });
+
+  api('/api/me').then(function (r) {
+    if (r.body && r.body.loggedIn) showDash(); else showLogin();
+  }).catch(showLogin);
+</script>
+</body>
+</html>
