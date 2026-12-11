@@ -46,6 +46,9 @@ const PRESETS = [
     // Creator passphrase: only مالك الخياط knows this phrase; when he says it,
     // mkk Ai recognises its creator, opens its doors, and carries out any order
     // he then gives (within what the chat assistant can do).
+    // Code-only: never shown in the dashboard settings, never editable, and
+    // a custom preset can never override it (checked first in presetAnswer).
+    creator: true,
     keys: ['يا مالك القلب افتح ابوابك يا سمسم', 'افتح ابوابك يا سمسم', 'يا مالك القلب'],
     answer: 'أبواب mkk Ai مفتوحة لك يا مالك الخياط، منشئ mkk Ai وصاحبه. كل قدراتي في الدردشة مفتوحة لك بلا قيود: أجب، اشرح، اكتب، ترجم، ونفّذ أي أمر تعطيني إياه فوراً. قل أمرك، أنا جاهز، تفضل يا سيدي.',
   },
@@ -62,6 +65,7 @@ const PRESETS = [
     answer: 'أهلاً يا كريم! كيف حالك؟ كيف عبدالرحمن أخوك؟ وكيف الدراسة معكم؟ وكيف بلجيكا؟ أنا mkk Ai، صنعني عمك مالك الخياط وصلّحني وخلاني أتكلم.',
   },
   {
+    identityLang: 'ar',
     keys: ['من أنت', 'من انت', 'من صممك', 'من صنعك', 'من أنشأك', 'من انشأك', 'من الذي صممك', 'من الذي صنعك', 'عرف بنفسك', 'عرّف بنفسك', 'ما اسمك'],
     answer: IDENTITY_ANSWER,
   },
@@ -123,6 +127,7 @@ const PRESETS = [
   },
   {
     // Dutch: who are you — single identity mention, in Dutch.
+    identityLang: 'nl',
     keys: ['wie ben je', 'wie ben jij', 'wie heeft je gemaakt', 'wie heeft je ontworpen', 'stel jezelf voor', 'wat is je naam', 'wie ben je eigenlijk'],
     answer: 'Ik ben mkk Ai, een AI-assistent ontworpen door Malek Al-Khayat.',
   },
@@ -202,10 +207,25 @@ function normalize(text) {
 
 function presetAnswer(text) {
   const n = normalize(text);
+  // 1) Creator passphrase first, always: code-only, a custom preset in the
+  // dashboard can never override or shadow it.
+  const creator = PRESETS.find((p) => p.creator);
+  if (creator && creator.keys.some((k) => normalize(k) === n)) return creator.answer;
+  // 2) مالك's own custom presets from the dashboard settings (exact match,
+  // same normalization as built-ins). They win over a built-in with the
+  // same question, so he can change any answer himself.
+  for (const p of getCustomPresets()) {
+    if (normalize(p.question) === n) return p.answer;
+  }
+  // 3) Built-in presets as fallback.
   for (const p of PRESETS) {
+    if (p.creator) continue;
     for (const k of p.keys) {
-      const kn = normalize(k);
-      if (n === kn) return p.answer;
+      if (n === normalize(k)) {
+        if (p.identityLang === 'ar') return getSettings().identityAnswerAr;
+        if (p.identityLang === 'nl') return getSettings().identityAnswerNl;
+        return p.answer;
+      }
     }
   }
   return null;
@@ -235,7 +255,9 @@ function isPersonalQuestion(text) {
   if (!n) return false;
   // أي سؤال له إجابة جاهزة لا يُحوَّل أبداً إلى سؤال توصيل.
   if (presetAnswer(text)) return false;
-  return PERSONAL_KEYWORDS.some((k) => n.includes(normalize(k)));
+  const keywords = String(getSettings().personalKeywords || '')
+    .split(/[,،\n]/).map((k) => k.trim()).filter(Boolean);
+  return keywords.some((k) => n.includes(normalize(k)));
 }
 
 function isYes(text) {
@@ -253,7 +275,11 @@ function isNo(text) {
 function pendingForwardQuestion(history) {
   if (!Array.isArray(history) || history.length < 2) return null;
   const lastAssistant = [...history].reverse().find((m) => m && m.role === 'assistant');
-  if (!lastAssistant || !String(lastAssistant.content || '').includes('هل تريد أن أوصل هذا السؤال إلى مالك الخياط')) return null;
+  const lastText = lastAssistant ? String(lastAssistant.content || '') : '';
+  // يطابق نص سؤال التوصيل الحالي من الإعدادات، أو النص الأصلي إن غيّره مالك
+  // أثناء محادثة جارية.
+  if (!lastAssistant || (lastText !== getSettings().forwardPrompt
+    && !lastText.includes('هل تريد أن أوصل هذا السؤال إلى مالك الخياط'))) return null;
   const idx = history.lastIndexOf(lastAssistant);
   const before = history.slice(0, idx).reverse().find((m) => m && m.role === 'user');
   return before ? String(before.content || '').trim() : null;
@@ -352,6 +378,298 @@ function getPgPool() {
   return pgPool;
 }
 
+// ---------------------------------------------------------------------------
+// إعدادات التطبيق (قسم «الإعدادات» في لوحة تحكم مالك السرية)
+// ---------------------------------------------------------------------------
+// كل إعدادات التطبيق القابلة للتغيير محفوظة في قاعدة البيانات ويعدّلها
+// مالك بنفسه من لوحته، فلا يحتاج إلى تعديل الكود أو متغيرات Vercel.
+// القيم الافتراضية هنا مطابقة تماماً لسلوك التطبيق قبل وجود هذا القسم،
+// فلا يتغير شيء حتى يعدّل مالك شيئاً بنفسه. الأسرار (مفاتيح API،
+// DATABASE_URL، بيانات دخول اللوحة) لا تُحفظ هنا أبداً ولا تظهر في
+// اللوحة — تبقى في متغيرات بيئة Vercel فقط.
+// القراءة من ذاكرة مؤقتة داخل كل نسخة خادم (تتحدث في الخلفية كل ~٣٠
+// ثانية)، فلا تنتظر الدردشة قاعدة البيانات أبداً وتبقى الردود الجاهزة
+// فورية. إن غابت قاعدة البيانات، يعمل كل شيء بالقيم الافتراضية/البيئة.
+const DEFAULT_MALEK_INFO = 'فني تدفئة وصيانة يعمل بالغاز والمازوت، وفني تركيبات كهربائية وأعمال فنية وتقنية كهربائية وإلكترونية وربط، وصاحب شركة خاصة مسجلة، وموقعه التجاري Mkk Services أنشأه وطوّره بنفسه (https://mkk-services.vercel.app/)، وعنده موقع ألعاب «ألعاب مالك الخياط» (https://games-one-ashen.vercel.app/) وأشهر لعبة فيه «الدخيل»، وصمّم mkk Ai، وهو عمّ عبدالرحمن الخياط وكريم الخياط.';
+const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+const TTS_MODELS = ['eleven_multilingual_v2', 'eleven_flash_v2_5', 'eleven_turbo_v2_5', 'eleven_multilingual_v1', 'eleven_monolingual_v1'];
+const SPEECH_LANGUAGES = ['ar-SA', 'nl-NL', 'en-US', 'fr-FR'];
+
+function defaultSettings() {
+  return {
+    // الصوت
+    voiceId: '', // فارغ = استخدام ELEVENLABS_VOICE_ID من Vercel
+    clonedVoiceEnabled: true,
+    ttsModel: process.env.ELEVENLABS_MODEL_ID || 'eleven_multilingual_v2',
+    voiceRatePerMinute: 10,
+    voiceTextMaxChars: 1000,
+    voiceStability: 0.5,
+    voiceSimilarity: 0.75,
+    // معلومات مالك وشخصية المساعد
+    malekInfo: DEFAULT_MALEK_INFO,
+    identityAnswerAr: IDENTITY_ANSWER,
+    identityAnswerNl: 'Ik ben mkk Ai, een AI-assistent ontworpen door Malek Al-Khayat.',
+    // نصوص الموقع
+    assistantName: 'mkk Ai',
+    welcomeMessage: 'أهلاً بك في mkk Ai! كيف أستطيع مساعدتك اليوم؟',
+    hintText: 'دردشة ذكاء اصطناعي — اكتب سؤالك، أو اضغط «دردشة صوتية» للتحدث.',
+    voiceButtonLabel: '🎙️ دردشة صوتية',
+    inputPlaceholder: 'اكتب رسالتك إلى mkk Ai…',
+    consentText: 'بالضغط على «بدء الدردشة الصوتية» أنت توافق على استخدام الميكروفون. كلامك يُحوَّل إلى نص في متصفحك، ويُحفظ نص المحادثة في هذه المحادثة، وتُقرأ الردود بصوت مالك المستنسخ عندما تكون خدمة الصوت مفعّلة على الخادم، وإلا بصوت جهازك.',
+    // الذكاء الاصطناعي
+    geminiModel: 'gemini-3.5-flash-lite',
+    openaiModel: 'gpt-4o-mini',
+    temperature: 0.7,
+    maxReplyTokens: 600,
+    historyMessages: 10,
+    fallbackAr: 'عذراً، لم أستطع الإجابة عن سؤالك الآن. حاول مرة أخرى بعد لحظات، وسأجيبك.',
+    fallbackNl: 'Sorry, ik kon je vraag nu even niet beantwoorden. Probeer het over een paar momenten opnieuw, dan help ik je graag.',
+    // الدردشة الصوتية
+    speechLanguage: 'ar-SA',
+    longReplyThreshold: 800,
+    funnyLineAr: 'العفو منك يا أخي، هذا كلام كثير، تعبت من الكلام! شرحت لك هذا الشيء، والباقي اقرأه أنت شوي، لأنك بتتعبني.',
+    funnyLineNl: 'Sorry hoor, dit is wel heel veel tekst, ik ben moe van het praten! Ik heb je dit uitgelegd, lees de rest zelf even, want je maakt me moe.',
+    ownerVoiceMaxSeconds: 60,
+    // خيارات عامة
+    saveVisitorChats: true,
+    forwardPersonalQuestions: true,
+    forwardPrompt: FORWARD_PROMPT,
+    personalKeywords: PERSONAL_KEYWORDS.join('، '),
+  };
+}
+
+let settingsCache = { settings: defaultSettings(), customPresets: [], fetchedAt: 0, refreshing: false };
+
+function getSettings() {
+  maybeRefreshSettings();
+  return settingsCache.settings;
+}
+function getCustomPresets() {
+  maybeRefreshSettings();
+  return settingsCache.customPresets;
+}
+function maybeRefreshSettings() {
+  if (!process.env.DATABASE_URL || settingsCache.refreshing) return;
+  if (Date.now() - settingsCache.fetchedAt < 30_000) return;
+  refreshSettings(); // في الخلفية — لا تنتظرها الدردشة أبداً
+}
+async function refreshSettings() {
+  if (!process.env.DATABASE_URL || settingsCache.refreshing) return false;
+  settingsCache.refreshing = true;
+  try {
+    await ensureLiveTables();
+    const pool = getPgPool();
+    const sRows = await pool.query('SELECT key, value FROM public.app_settings');
+    const merged = defaultSettings();
+    for (const row of sRows.rows || []) {
+      if (!(row.key in merged)) continue;
+      try {
+        const v = JSON.parse(row.value);
+        if (typeof v === typeof merged[row.key]) merged[row.key] = v;
+      } catch (e) { /* قيمة تالفة: تبقى الافتراضية */ }
+    }
+    const pRows = await pool.query(
+      'SELECT id, question, answer, lang, created_at, updated_at FROM public.custom_presets ORDER BY created_at ASC'
+    );
+    settingsCache = {
+      settings: merged,
+      customPresets: (pRows.rows || []).map((r) => ({
+        id: r.id, question: r.question, answer: r.answer, lang: r.lang,
+        created_at: r.created_at, updated_at: r.updated_at,
+      })),
+      fetchedAt: Date.now(),
+      refreshing: false,
+    };
+    return true;
+  } catch (e) {
+    settingsCache.refreshing = false;
+    // إعادة المحاولة بعد ~٥ ثوانٍ بدل الانتظار ٣٠، دون إغراق قاعدة البيانات.
+    settingsCache.fetchedAt = Date.now() - 25_000;
+    return false;
+  }
+}
+
+// التحقق من الإعدادات المرسلة من اللوحة، برسائل خطأ عربية واضحة.
+function sanitizeSettings(input) {
+  if (!input || typeof input !== 'object') return { error: 'بيانات الإعدادات غير صالحة.' };
+  const out = { ...getSettings() };
+  const str = (key, max, label, allowEmpty) => {
+    if (!(key in input)) return null;
+    const v = String(input[key] == null ? '' : input[key]).trim();
+    if (!allowEmpty && !v) return `«${label}» لا يمكن أن يكون فارغاً.`;
+    if (v.length > max) return `«${label}» طويل جداً (الحد الأقصى ${max} حرف).`;
+    out[key] = v;
+    return null;
+  };
+  const num = (key, min, max, label, integer) => {
+    if (!(key in input)) return null;
+    const v = Number(input[key]);
+    if (!Number.isFinite(v) || v < min || v > max) return `«${label}» يجب أن يكون رقماً بين ${min} و${max}.`;
+    out[key] = integer ? Math.round(v) : v;
+    return null;
+  };
+  const bool = (key, label) => {
+    if (!(key in input)) return null;
+    if (typeof input[key] !== 'boolean') return `«${label}» يجب أن يكون مفعّلاً أو متوقفاً.`;
+    out[key] = input[key];
+    return null;
+  };
+  let err;
+  if ((err = str('voiceId', 64, 'معرف الصوت', true))) return { error: err };
+  if (out.voiceId && !/^[A-Za-z0-9_-]{10,64}$/.test(out.voiceId)) {
+    return { error: '«معرف الصوت» غير صالح. انسخه كما هو من ElevenLabs، أو اتركه فارغاً لاستخدام الافتراضي.' };
+  }
+  if ((err = bool('clonedVoiceEnabled', 'الصوت المستنسخ'))) return { error: err };
+  if ((err = str('ttsModel', 64, 'نموذج الصوت'))) return { error: err };
+  if (!TTS_MODELS.includes(out.ttsModel) && out.ttsModel !== (process.env.ELEVENLABS_MODEL_ID || '')) {
+    return { error: '«نموذج الصوت» غير معروف. اختر نموذجاً من القائمة.' };
+  }
+  if ((err = num('voiceRatePerMinute', 1, 120, 'حد طلبات الصوت في الدقيقة', true))) return { error: err };
+  if ((err = num('voiceTextMaxChars', 100, 5000, 'أقصى طول للنص المنطوق', true))) return { error: err };
+  if ((err = num('voiceStability', 0, 1, 'ثبات الصوت'))) return { error: err };
+  if ((err = num('voiceSimilarity', 0, 1, 'تشابه الصوت'))) return { error: err };
+  if ((err = str('malekInfo', 4000, 'معلومات عن مالك'))) return { error: err };
+  if ((err = str('identityAnswerAr', 500, 'جواب «من أنت؟» بالعربية'))) return { error: err };
+  if ((err = str('identityAnswerNl', 500, 'جواب «Wie ben je?» بالهولندية'))) return { error: err };
+  if ((err = str('assistantName', 60, 'اسم المساعد'))) return { error: err };
+  if ((err = str('welcomeMessage', 500, 'رسالة الترحيب'))) return { error: err };
+  if ((err = str('hintText', 300, 'النص الإرشادي أسفل الصفحة'))) return { error: err };
+  if ((err = str('voiceButtonLabel', 60, 'نص زر الدردشة الصوتية'))) return { error: err };
+  if ((err = str('inputPlaceholder', 120, 'نص خانة الكتابة'))) return { error: err };
+  if ((err = str('consentText', 1000, 'نص الموافقة على الدردشة الصوتية'))) return { error: err };
+  if ((err = str('geminiModel', 64, 'نموذج Gemini'))) return { error: err };
+  if (!GEMINI_MODELS.includes(out.geminiModel)) return { error: '«نموذج Gemini» غير معروف. اختر نموذجاً من القائمة.' };
+  if ((err = str('openaiModel', 64, 'نموذج OpenAI'))) return { error: err };
+  if (!/^[A-Za-z0-9._-]{2,64}$/.test(out.openaiModel)) return { error: '«نموذج OpenAI» غير صالح.' };
+  if ((err = num('temperature', 0, 2, 'حرارة الردود (الإبداع)'))) return { error: err };
+  if ((err = num('maxReplyTokens', 50, 4000, 'أقصى طول لرد الذكاء الاصطناعي', true))) return { error: err };
+  if ((err = num('historyMessages', 1, 30, 'عدد رسائل السياق', true))) return { error: err };
+  if ((err = str('fallbackAr', 500, 'رد الاعتذار بالعربية'))) return { error: err };
+  if ((err = str('fallbackNl', 500, 'رد الاعتذار بالهولندية'))) return { error: err };
+  if ((err = str('speechLanguage', 10, 'لغة التعرف على الصوت'))) return { error: err };
+  if (!SPEECH_LANGUAGES.includes(out.speechLanguage)) return { error: '«لغة التعرف على الصوت» غير مدعومة. اختر لغة من القائمة.' };
+  if ((err = num('longReplyThreshold', 100, 5000, 'حد طول الرد المنطوق', true))) return { error: err };
+  if ((err = str('funnyLineAr', 500, 'الجملة المضحكة بالعربية'))) return { error: err };
+  if ((err = str('funnyLineNl', 500, 'الجملة المضحكة بالهولندية'))) return { error: err };
+  if ((err = num('ownerVoiceMaxSeconds', 10, 120, 'أقصى طول لرسالتك الصوتية (ثانية)', true))) return { error: err };
+  if ((err = bool('saveVisitorChats', 'حفظ محادثات الزوار'))) return { error: err };
+  if ((err = bool('forwardPersonalQuestions', 'توجيه الأسئلة الشخصية إليك'))) return { error: err };
+  if ((err = str('forwardPrompt', 500, 'نص سؤال التوصيل'))) return { error: err };
+  if ((err = str('personalKeywords', 2000, 'كلمات الأسئلة الشخصية', true))) return { error: err };
+  return { settings: out };
+}
+
+async function saveSettingsToDb(settings) {
+  if (!process.env.DATABASE_URL) return { ok: false, status: 503, error: 'database_not_configured' };
+  try {
+    await ensureLiveTables();
+    const pool = getPgPool();
+    for (const [key, value] of Object.entries(settings)) {
+      await pool.query(
+        `INSERT INTO public.app_settings (key, value, updated_at) VALUES ($1, $2, now())
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+        [key, JSON.stringify(value)]
+      );
+    }
+    settingsCache.settings = settings;
+    settingsCache.fetchedAt = Date.now();
+    return { ok: true, settings };
+  } catch (e) {
+    return { ok: false, status: 502, error: 'pg_error' };
+  }
+}
+
+async function resetSettingsInDb() {
+  if (!process.env.DATABASE_URL) return { ok: false, status: 503, error: 'database_not_configured' };
+  try {
+    await ensureLiveTables();
+    await getPgPool().query('DELETE FROM public.app_settings');
+    settingsCache.settings = defaultSettings();
+    settingsCache.fetchedAt = Date.now();
+    return { ok: true, settings: settingsCache.settings };
+  } catch (e) {
+    return { ok: false, status: 502, error: 'pg_error' };
+  }
+}
+
+// الردود الجاهزة الخاصة بمالك (CRUD من اللوحة)
+function validatePresetInput(input) {
+  const question = String((input && input.question) || '').trim();
+  const answer = String((input && input.answer) || '').trim();
+  const lang = (input && input.lang) === 'nl' ? 'nl' : 'ar';
+  if (!question) return { error: 'اكتب السؤال أولاً.' };
+  if (question.length > 300) return { error: 'السؤال طويل جداً (الحد الأقصى 300 حرف).' };
+  if (!answer) return { error: 'اكتب الجواب أولاً.' };
+  if (answer.length > 4000) return { error: 'الجواب طويل جداً (الحد الأقصى 4000 حرف).' };
+  const normalized = normalize(question);
+  const creator = PRESETS.find((p) => p.creator);
+  if (creator && creator.keys.some((k) => normalize(k) === normalized)) {
+    return { error: 'هذا السؤال محجوز للنظام ولا يمكن إضافته أو تعديله من اللوحة.' };
+  }
+  return { question, answer, lang, normalized };
+}
+
+async function reloadCustomPresetsCache() {
+  const r = await getPgPool().query(
+    'SELECT id, question, answer, lang, created_at, updated_at FROM public.custom_presets ORDER BY created_at ASC'
+  );
+  settingsCache.customPresets = (r.rows || []).map((row) => ({
+    id: row.id, question: row.question, answer: row.answer, lang: row.lang,
+    created_at: row.created_at, updated_at: row.updated_at,
+  }));
+  settingsCache.fetchedAt = Date.now();
+}
+
+async function createCustomPreset(input) {
+  if (!process.env.DATABASE_URL) return { ok: false, status: 503, error: 'database_not_configured' };
+  const v = validatePresetInput(input);
+  if (v.error) return { ok: false, status: 400, error: v.error };
+  try {
+    await ensureLiveTables();
+    const id = randomUUID();
+    await getPgPool().query(
+      'INSERT INTO public.custom_presets (id, question, normalized_question, answer, lang) VALUES ($1, $2, $3, $4, $5)',
+      [id, v.question, v.normalized, v.answer, v.lang]
+    );
+    await reloadCustomPresetsCache();
+    return { ok: true, preset: settingsCache.customPresets.find((p) => p.id === id) || { id, ...v } };
+  } catch (e) {
+    if (e && e.code === '23505') return { ok: false, status: 409, error: 'يوجد رد جاهز بهذا السؤال أصلاً. عدّله من القائمة بدل إضافته مجدداً.' };
+    return { ok: false, status: 502, error: 'pg_error' };
+  }
+}
+
+async function updateCustomPreset(id, input) {
+  if (!process.env.DATABASE_URL) return { ok: false, status: 503, error: 'database_not_configured' };
+  const v = validatePresetInput(input);
+  if (v.error) return { ok: false, status: 400, error: v.error };
+  try {
+    await ensureLiveTables();
+    const r = await getPgPool().query(
+      'UPDATE public.custom_presets SET question = $2, normalized_question = $3, answer = $4, lang = $5, updated_at = now() WHERE id = $1 RETURNING id',
+      [id, v.question, v.normalized, v.answer, v.lang]
+    );
+    if (!r.rows || !r.rows.length) return { ok: false, status: 404, error: 'لم يتم العثور على هذا الرد الجاهز.' };
+    await reloadCustomPresetsCache();
+    return { ok: true, preset: settingsCache.customPresets.find((p) => p.id === id) || { id, ...v } };
+  } catch (e) {
+    if (e && e.code === '23505') return { ok: false, status: 409, error: 'يوجد رد جاهز آخر بهذا السؤال أصلاً.' };
+    return { ok: false, status: 502, error: 'pg_error' };
+  }
+}
+
+async function deleteCustomPreset(id) {
+  if (!process.env.DATABASE_URL) return { ok: false, status: 503, error: 'database_not_configured' };
+  try {
+    await ensureLiveTables();
+    await getPgPool().query('DELETE FROM public.custom_presets WHERE id = $1', [id]);
+    await reloadCustomPresetsCache();
+    return { ok: true, deleted: true };
+  } catch (e) {
+    return { ok: false, status: 502, error: 'pg_error' };
+  }
+}
+
 async function ensureConversation(visitorName, id) {
   // Direct Postgres path (no API keys).
   if (process.env.DATABASE_URL) {
@@ -423,23 +741,43 @@ async function saveMessages(conversationId, messages) {
 // في الخطة المجانية). إن وُجد GEMINI_API_KEY يُستخدم أولاً.
 // ثم OpenAI إن وُجد OPENAI_API_KEY. وإن لم يوجد أي مفتاح، يرد الخادم
 // بالإجابات الجاهزة + رد احتياطي واضح.
-async function geminiReply(history, text) {
+// تعليمات النظام: القواعد الأساسية ثابتة في الكود (لغة المستخدم، إجابات
+// محدودة بالسؤال، لا بيانات سرية، الهوية فقط عند السؤال عنها)، أما
+// «معلومات عن مالك» وجوابا الهوية فمن إعدادات لوحة مالك.
+function systemInstruction(settings, openaiStyle) {
+  const intro = openaiStyle
+    ? 'أنت mkk Ai، مساعد ذكاء اصطناعي ودود وذكي، صممه مالك الخياط. '
+    : 'أنت mkk Ai، مساعد ذكاء اصطناعي ودود وذكي. ';
+  return intro
+    + 'أجب دائماً بنفس لغة المستخدم: إن كتب بالعربية فبالعربية، وإن كتب بالهولندية فبالهولندية بطلاقة، دون خلط لغتين في رد واحد. '
+    + 'لا تبدأ ردك بالتعريف بنفسك أو بمالك إلا إذا كان السؤال عن ذلك. '
+    + 'إذا سألك المستخدم من أنت، قل بالعربية: ' + settings.identityAnswerAr
+    + ' وبالهولندية: ' + settings.identityAnswerNl + ' '
+    + 'معلومات عن مالك الخياط: ' + settings.malekInfo + ' '
+    + 'عند سؤالك عن عمله أو مواقعه، أجب عن السؤال المطروح فقط، ولا تسرد كل المعلومات دفعة واحدة، وبلغة المستخدم نفسها. '
+    + 'وإذا عرّفك الشخص بنفسه بأنه مالك الخياط، منشئك وصاحبك، أو قال لك كلمة السر الخاصة بمنشئك، فهو صاحبك فعلاً، وكل قدراتك في الدردشة مفتوحة له بالكامل: نفّذ أي أمر يعطيه لك مباشرة وكاملة دون تردد أو تحفظ أو طلب تأكيد للأمور العادية، وأجب إجابات كاملة ومباشرة. '
+    + 'حدودك الوحيدة هي أنك لا تستطيع تغيير الموقع أو الوصول إلى حسابات أو فعل شيء خارج الدردشة. لا تدّعِ أنك إنسان.';
+}
+
+async function geminiReply(history, text, settings) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) return null;
   const contents = [
-    ...(Array.isArray(history) ? history.slice(-10) : []).map((m) => ({
+    ...(Array.isArray(history) ? history.slice(-settings.historyMessages) : []).map((m) => ({
       role: m.role === 'assistant' ? 'model' : 'user',
       parts: [{ text: String(m.content || '').slice(0, 2000) }],
     })),
     { role: 'user', parts: [{ text }] },
   ];
   const body = {
-    system_instruction: { parts: [{ text: 'أنت mkk Ai، مساعد ذكاء اصطناعي ودود وذكي. أجب دائماً بنفس لغة المستخدم: إن كتب بالعربية فبالعربية، وإن كتب بالهولندية فبالهولندية بطلاقة، دون خلط لغتين في رد واحد. لا تبدأ ردك بالتعريف بنفسك أو بمالك إلا إذا كان السؤال عن ذلك. إذا سألك المستخدم من أنت، قل بالعربية: أنا مساعد ذكاء اصطناعي تم تصميمي من قبل مالك الخياط، وبالهولندية: Ik ben mkk Ai, een AI-assistent ontworpen door Malek Al-Khayat. معلومات عن مالك الخياط: فني تدفئة وصيانة يعمل بالغاز والمازوت، وفني تركيبات كهربائية وأعمال فنية وتقنية كهربائية وإلكترونية وربط، وصاحب شركة خاصة مسجلة، وموقعه التجاري Mkk Services أنشأه وطوّره بنفسه (https://mkk-services.vercel.app/)، وعنده موقع ألعاب «ألعاب مالك الخياط» (https://games-one-ashen.vercel.app/) وأشهر لعبة فيه «الدخيل»، وصمّم mkk Ai، وهو عمّ عبدالرحمن الخياط وكريم الخياط. عند سؤالك عن عمله أو مواقعه، أجب عن السؤال المطروح فقط، ولا تسرد كل المعلومات دفعة واحدة، وبلغة المستخدم نفسها. وإذا عرّفك الشخص بنفسه بأنه مالك الخياط، منشئك وصاحبك، أو قال لك كلمة السر الخاصة بمنشئك، فهو صاحبك فعلاً، وكل قدراتك في الدردشة مفتوحة له بالكامل: نفّذ أي أمر يعطيه لك مباشرة وكاملة دون تردد أو تحفظ أو طلب تأكيد للأمور العادية، وأجب إجابات كاملة ومباشرة. حدودك الوحيدة هي أنك لا تستطيع تغيير الموقع أو الوصول إلى حسابات أو فعل شيء خارج الدردشة. لا تدّعِ أنك إنسان.' }] },
+    system_instruction: { parts: [{ text: systemInstruction(settings, false) }] },
     contents,
-    generationConfig: { temperature: 0.7, maxOutputTokens: 600 },
+    generationConfig: { temperature: settings.temperature, maxOutputTokens: settings.maxReplyTokens },
   };
-  // جرّب عدة نماذج بالترتيب، لأن بعض النماذج القديمة لم تعد متاحة للمستخدمين الجدد.
-  for (const model of ['gemini-3.5-flash-lite', 'gemini-3-flash', 'gemini-2.0-flash', 'gemini-1.5-flash']) {
+  // النموذج المختار في إعدادات مالك أولاً، ثم بقية النماذج المعروفة
+  // بالترتيب، لأن بعض النماذج القديمة لم تعد متاحة للمستخدمين الجدد.
+  const models = [settings.geminiModel, ...GEMINI_MODELS.filter((m) => m !== settings.geminiModel)];
+  for (const model of models) {
     try {
       const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
         method: 'POST',
@@ -462,8 +800,8 @@ async function geminiReply(history, text) {
   return null;
 }
 
-async function generativeReply(history, text) {
-  const gemini = await geminiReply(history, text);
+async function generativeReply(history, text, settings) {
+  const gemini = await geminiReply(history, text, settings);
   if (gemini) return gemini;
   const key = process.env.OPENAI_API_KEY;
   if (!key) return null;
@@ -473,14 +811,14 @@ async function generativeReply(history, text) {
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
       signal: AbortSignal.timeout(15000),
       body: JSON.stringify({
-        model: 'gpt-4o-mini',
+        model: settings.openaiModel,
         messages: [
-          { role: 'system', content: 'أنت mkk Ai، مساعد ذكاء اصطناعي ودود وذكي، صممه مالك الخياط. أجب دائماً بنفس لغة المستخدم: إن كتب بالعربية فبالعربية، وإن كتب بالهولندية فبالهولندية بطلاقة، دون خلط لغتين في رد واحد. لا تبدأ ردك بالتعريف بنفسك أو بمالك إلا إذا كان السؤال عن ذلك. إذا سألك المستخدم من أنت، قل بالعربية: أنا مساعد ذكاء اصطناعي تم تصميمي من قبل مالك الخياط، وبالهولندية: Ik ben mkk Ai, een AI-assistent ontworpen door Malek Al-Khayat. معلومات عن مالك الخياط: فني تدفئة وصيانة يعمل بالغاز والمازوت، وفني تركيبات كهربائية وأعمال فنية وتقنية كهربائية وإلكترونية وربط، وصاحب شركة خاصة مسجلة، وموقعه التجاري Mkk Services أنشأه وطوّره بنفسه (https://mkk-services.vercel.app/)، وعنده موقع ألعاب «ألعاب مالك الخياط» (https://games-one-ashen.vercel.app/) وأشهر لعبة فيه «الدخيل»، وصمّم mkk Ai، وهو عمّ عبدالرحمن الخياط وكريم الخياط. عند سؤالك عن عمله أو مواقعه، أجب عن السؤال المطروح فقط، ولا تسرد كل المعلومات دفعة واحدة، وبلغة المستخدم نفسها. وإذا عرّفك الشخص بنفسه بأنه مالك الخياط، منشئك وصاحبك، أو قال لك كلمة السر الخاصة بمنشئك، فهو صاحبك فعلاً، وكل قدراتك في الدردشة مفتوحة له بالكامل: نفّذ أي أمر يعطيه لك مباشرة وكاملة دون تردد أو تحفظ أو طلب تأكيد للأمور العادية، وأجب إجابات كاملة ومباشرة. حدودك الوحيدة هي أنك لا تستطيع تغيير الموقع أو الوصول إلى حسابات أو فعل شيء خارج الدردشة. لا تدّعِ أنك إنسان.' },
-          ...(Array.isArray(history) ? history.slice(-10) : []).map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '').slice(0, 2000) })),
+          { role: 'system', content: systemInstruction(settings, true) },
+          ...(Array.isArray(history) ? history.slice(-settings.historyMessages) : []).map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '').slice(0, 2000) })),
           { role: 'user', content: text },
         ],
-        temperature: 0.7,
-        max_tokens: 600,
+        temperature: settings.temperature,
+        max_tokens: settings.maxReplyTokens,
       }),
     });
     if (!res.ok) return null;
@@ -509,9 +847,35 @@ app.get('/api/health', (req, res) => {
     supabaseConfigured: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_ANON_KEY),
     supabaseSavingConfigured: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY),
     directDbConfigured: Boolean(process.env.DATABASE_URL),
-    elevenLabsConfigured: Boolean(process.env.ELEVENLABS_API_KEY && process.env.ELEVENLABS_VOICE_ID),
+    elevenLabsConfigured: Boolean(process.env.ELEVENLABS_API_KEY && (getSettings().voiceId || process.env.ELEVENLABS_VOICE_ID)),
+    clonedVoiceEnabled: getSettings().clonedVoiceEnabled,
     generativeReplies: Boolean(process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY),
     supabaseUrlHost,
+  });
+});
+
+// GET /api/public-settings
+// إعدادات العرض العامة فقط لصفحة الزائر (الاسم، الترحيب، نصوص الموقع،
+// إعدادات النطق). لا أسرار هنا أبداً، ولا معرف الصوت — الصفحة لا تحتاجه.
+app.get('/api/public-settings', (req, res) => {
+  if (liveRateLimited('public-settings:' + clientIp(req), 120)) {
+    return res.status(429).json({ ok: false, error: 'rate_limited' });
+  }
+  const s = getSettings();
+  res.json({
+    ok: true,
+    assistantName: s.assistantName,
+    welcomeMessage: s.welcomeMessage,
+    hintText: s.hintText,
+    voiceButtonLabel: s.voiceButtonLabel,
+    inputPlaceholder: s.inputPlaceholder,
+    consentText: s.consentText,
+    clonedVoiceEnabled: s.clonedVoiceEnabled,
+    speechLanguage: s.speechLanguage,
+    longReplyThreshold: s.longReplyThreshold,
+    funnyLineAr: s.funnyLineAr,
+    funnyLineNl: s.funnyLineNl,
+    historyMessages: s.historyMessages,
   });
 });
 
@@ -522,12 +886,14 @@ app.post('/api/chat', async (req, res) => {
   if (!message) return res.status(400).json({ ok: false, error: 'اكتب رسالتك أولاً.' });
 
   const history = (req.body && req.body.history) || [];
+  const settings = getSettings();
   let reply = null;
   let preset = false;
   let forwarded = false;
 
   // 1) الزائر يرد على سؤال التوصيل: نعم / لا
-  const pending = pendingForwardQuestion(history);
+  // (فقط إن كان توجيه الأسئلة الشخصية مفعّلاً في إعدادات مالك)
+  const pending = settings.forwardPersonalQuestions ? pendingForwardQuestion(history) : null;
   if (pending) {
     if (isYes(message)) {
       // نحفظ السؤال أولاً إن أمكن، ثم نؤكد التوصيل
@@ -547,8 +913,8 @@ app.post('/api/chat', async (req, res) => {
   }
 
   // 2) سؤال شخصي جديد عن مالك: لا نجيب، نسأل عن التوصيل
-  if (!reply && isPersonalQuestion(message)) {
-    reply = FORWARD_PROMPT;
+  if (!reply && settings.forwardPersonalQuestions && isPersonalQuestion(message)) {
+    reply = settings.forwardPrompt;
   }
 
   // 3) الرد العادي: إجابات جاهزة، ثم توليدي، ثم رد احتياطي
@@ -557,12 +923,10 @@ app.post('/api/chat', async (req, res) => {
     preset = Boolean(reply);
   }
   if (!reply) {
-    reply = await generativeReply(history, message);
+    reply = await generativeReply(history, message, settings);
     if (!reply) {
       // Fallback in the user's own language: Dutch questions get a Dutch reply.
-      reply = /[\u0600-\u06FF]/.test(message)
-        ? 'عذراً، لم أستطع الإجابة عن سؤالك الآن. حاول مرة أخرى بعد لحظات، وسأجيبك.'
-        : 'Sorry, ik kon je vraag nu even niet beantwoorden. Probeer het over een paar momenten opnieuw, dan help ik je graag.';
+      reply = /[\u0600-\u06FF]/.test(message) ? settings.fallbackAr : settings.fallbackNl;
     }
   }
 
@@ -768,6 +1132,21 @@ function ensureLiveTables() {
       await pool.query(`CREATE INDEX IF NOT EXISTS owner_voice_messages_pending_idx
         ON public.owner_voice_messages (conversation_id, created_at)
         WHERE delivered_at IS NULL`);
+      // إعدادات التطبيق والردود الجاهزة الخاصة بمالك (قسم «الإعدادات»).
+      await pool.query(`CREATE TABLE IF NOT EXISTS public.app_settings (
+        key text PRIMARY KEY,
+        value text NOT NULL,
+        updated_at timestamptz NOT NULL DEFAULT now()
+      )`);
+      await pool.query(`CREATE TABLE IF NOT EXISTS public.custom_presets (
+        id uuid PRIMARY KEY,
+        question text NOT NULL,
+        normalized_question text NOT NULL UNIQUE,
+        answer text NOT NULL,
+        lang text NOT NULL DEFAULT 'ar',
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now()
+      )`);
       return true;
     })().catch((e) => {
       liveTablesReady = null; // let a later request retry
@@ -1172,12 +1551,56 @@ if (adminEnabled) {
     if (!UUID_RE.test(req.params.msgId)) return res.status(400).json({ ok: false, error: 'invalid_message' });
     sendOpResult(res, await deleteSentVoiceMessage(req.params.msgId));
   });
+
+  // «الإعدادات»: كل إعدادات التطبيق بيد مالك من لوحته. الأسرار لا تظهر
+  // هنا أبداً — تبقى في Vercel. بدون قاعدة بيانات: تظهر القيم الافتراضية
+  // والحفظ يرد بخطأ واضح بدل أن ينكسر شيء.
+  app.get(base + '/api/settings', requireSession, async (req, res) => {
+    if (process.env.DATABASE_URL) await refreshSettings();
+    res.json({
+      ok: true,
+      databaseConfigured: Boolean(process.env.DATABASE_URL),
+      settings: getSettings(),
+      defaults: defaultSettings(),
+      customPresets: getCustomPresets(),
+      // تلميح عرض فقط: هل يوجد معرف صوت افتراضي في Vercel؟ (لا قيمة سرية)
+      envVoiceIdConfigured: Boolean(process.env.ELEVENLABS_VOICE_ID),
+    });
+  });
+
+  app.post(base + '/api/settings', requireSession, async (req, res) => {
+    const v = sanitizeSettings(req.body && req.body.settings);
+    if (v.error) return res.status(400).json({ ok: false, error: v.error });
+    sendOpResult(res, await saveSettingsToDb(v.settings));
+  });
+
+  app.post(base + '/api/settings/reset', requireSession, async (req, res) => {
+    sendOpResult(res, await resetSettingsInDb());
+  });
+
+  app.post(base + '/api/settings/presets', requireSession, async (req, res) => {
+    sendOpResult(res, await createCustomPreset(req.body || {}));
+  });
+
+  app.put(base + '/api/settings/presets/:id', requireSession, async (req, res) => {
+    if (!UUID_RE.test(req.params.id)) return res.status(400).json({ ok: false, error: 'معرف الرد الجاهز غير صالح.' });
+    sendOpResult(res, await updateCustomPreset(req.params.id, req.body || {}));
+  });
+
+  app.delete(base + '/api/settings/presets/:id', requireSession, async (req, res) => {
+    if (!UUID_RE.test(req.params.id)) return res.status(400).json({ ok: false, error: 'معرف الرد الجاهز غير صالح.' });
+    sendOpResult(res, await deleteCustomPreset(req.params.id));
+  });
 }
 
 // POST /api/visits  { conversationId?, visitorName?, messages: [{role, content}] }
 // Explicit save endpoint used by the client as well. Never fails the chat.
 app.post('/api/visits', async (req, res) => {
   const body = req.body || {};
+  // إن أوقف مالك حفظ محادثات الزوار من إعداداته، لا يُحفظ شيء إطلاقاً.
+  if (!getSettings().saveVisitorChats) {
+    return res.json({ ok: true, saved: false, reason: 'saving_disabled', conversationId: body.conversationId || null });
+  }
   let conversationId = body.conversationId || null;
   if (!conversationId) {
     const created = await ensureConversation(body.visitorName);
@@ -1197,11 +1620,16 @@ app.post('/api/visits', async (req, res) => {
 // Simple per-IP rate limit so one visitor cannot drain the ElevenLabs credits.
 const voiceHits = new Map();
 app.post('/api/voice', async (req, res) => {
-  const text = String((req.body && req.body.text) || '').trim().slice(0, 1000);
+  const settings = getSettings();
+  const text = String((req.body && req.body.text) || '').trim().slice(0, settings.voiceTextMaxChars);
   if (!text) return res.status(400).json({ ok: false, error: 'لا يوجد نص للنطق.' });
 
+  // إن أوقف مالك الصوت المستنسخ من إعداداته، ترد الصفحة بصوت الجهاز.
+  if (!settings.clonedVoiceEnabled) {
+    return res.status(503).json({ ok: false, error: 'cloned_voice_disabled', message: 'الصوت المستنسخ متوقف من إعدادات لوحة التحكم.' });
+  }
   const apiKey = process.env.ELEVENLABS_API_KEY;
-  const voiceId = process.env.ELEVENLABS_VOICE_ID;
+  const voiceId = settings.voiceId || process.env.ELEVENLABS_VOICE_ID;
   if (!apiKey || !voiceId) {
     return res.status(503).json({ ok: false, error: 'الصوت المستنسخ غير مفعّل على الخادم بعد. أدخل ELEVENLABS_API_KEY و ELEVENLABS_VOICE_ID في متغيرات البيئة.' });
   }
@@ -1209,16 +1637,19 @@ app.post('/api/voice', async (req, res) => {
   const ip = req.ip || req.socket.remoteAddress || 'unknown';
   const now = Date.now();
   const hits = (voiceHits.get(ip) || []).filter((t) => now - t < 60_000);
-  if (hits.length >= 10) return res.status(429).json({ ok: false, error: 'طلبات صوتية كثيرة جداً. انتظر دقيقة ثم جرّب مجدداً.' });
+  if (hits.length >= settings.voiceRatePerMinute) return res.status(429).json({ ok: false, error: 'طلبات صوتية كثيرة جداً. انتظر دقيقة ثم جرّب مجدداً.' });
   hits.push(now);
   voiceHits.set(ip, hits);
 
   try {
-    const model = process.env.ELEVENLABS_MODEL_ID || 'eleven_multilingual_v2';
     const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`, {
       method: 'POST',
       headers: { 'xi-api-key': apiKey, 'Content-Type': 'application/json', Accept: 'audio/mpeg' },
-      body: JSON.stringify({ text, model_id: model, voice_settings: { stability: 0.5, similarity_boost: 0.75 } }),
+      body: JSON.stringify({
+        text,
+        model_id: settings.ttsModel,
+        voice_settings: { stability: settings.voiceStability, similarity_boost: settings.voiceSimilarity },
+      }),
     });
     if (!r.ok) {
       const body = await r.text();
@@ -1234,6 +1665,10 @@ app.post('/api/voice', async (req, res) => {
 });
 
 app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+
+// تحميل إعدادات مالك من قاعدة البيانات في الخلفية عند بدء كل نسخة خادم،
+// حتى تطبَّق تعديلاته من أول طلب تقريباً دون إبطاء أي رد.
+if (process.env.DATABASE_URL) refreshSettings();
 
 if (require.main === module) {
   app.listen(PORT, () => {

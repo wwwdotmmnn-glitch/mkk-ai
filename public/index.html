@@ -51,7 +51,7 @@
 <div class="app">
   <header>
     <div class="logo">mkk</div>
-    <div><h1>mkk Ai</h1></div>
+    <div><h1 id="assistantName">mkk Ai</h1></div>
     <span class="status" id="status">جارٍ التحقق…</span>
   </header>
 
@@ -63,14 +63,14 @@
     <input id="input" type="text" placeholder="اكتب رسالتك إلى mkk Ai…" autocomplete="off" />
     <button id="sendBtn" type="submit">إرسال</button>
   </form>
-  <p class="hint">دردشة ذكاء اصطناعي — اكتب سؤالك، أو اضغط «دردشة صوتية» للتحدث.</p>
+  <p class="hint" id="hintText">دردشة ذكاء اصطناعي — اكتب سؤالك، أو اضغط «دردشة صوتية» للتحدث.</p>
 </div>
 
 <!-- الموافقة قبل الدردشة الصوتية -->
 <div class="overlay" id="consentOverlay" role="dialog" aria-modal="true" aria-labelledby="consentTitle">
   <div class="card">
     <h2 id="consentTitle">دردشة صوتية مع mkk Ai</h2>
-    <p>بالضغط على «بدء الدردشة الصوتية» أنت توافق على استخدام الميكروفون. كلامك يُحوَّل إلى نص في متصفحك، ويُحفظ نص المحادثة في هذه المحادثة، وتُقرأ الردود بصوت مالك المستنسخ عندما تكون خدمة الصوت مفعّلة على الخادم، وإلا بصوت جهازك.</p>
+    <p id="consentText">بالضغط على «بدء الدردشة الصوتية» أنت توافق على استخدام الميكروفون. كلامك يُحوَّل إلى نص في متصفحك، ويُحفظ نص المحادثة في هذه المحادثة، وتُقرأ الردود بصوت مالك المستنسخ عندما تكون خدمة الصوت مفعّلة على الخادم، وإلا بصوت جهازك.</p>
     <div class="row">
       <button class="primary" id="startCallBtn" type="button">بدء الدردشة الصوتية</button>
       <button class="secondary" id="cancelCallBtn" type="button">إلغاء</button>
@@ -131,15 +131,51 @@
     messagesEl.scrollTop = messagesEl.scrollHeight;
   }
 
-  // حالة الخادم: هل الصوت والحفظ مفعّلان؟
+  // إعدادات العرض من لوحة مالك (الاسم، الترحيب، نصوص الموقع، النطق).
+  // القيم هنا هي الافتراضية، وتُستبدل بما يجلبه الخادم إن نجح الجلب —
+  // الصفحة لا تنتظر هذا الطلب أبداً ولا تنكسر إن فشل.
+  var pub = {
+    assistantName: 'mkk Ai',
+    welcomeMessage: 'أهلاً بك في mkk Ai! كيف أستطيع مساعدتك اليوم؟',
+    clonedVoiceEnabled: true,
+    speechLanguage: 'ar-SA',
+    longReplyThreshold: 800,
+    funnyLineAr: 'العفو منك يا أخي، هذا كلام كثير، تعبت من الكلام! شرحت لك هذا الشيء، والباقي اقرأه أنت شوي، لأنك بتتعبني.',
+    funnyLineNl: 'Sorry hoor, dit is wel heel veel tekst, ik ben moe van het praten! Ik heb je dit uitgelegd, lees de rest zelf even, want je maakt me moe.',
+    historyMessages: 10
+  };
+  var elevenLabsReady = false;
   var voiceReady = false;
+  function updateVoiceReady() {
+    voiceReady = elevenLabsReady && pub.clonedVoiceEnabled !== false;
+    statusEl.textContent = voiceReady ? 'الصوت المستنسخ مفعّل' : 'الدردشة جاهزة — الصوت بصوت الجهاز';
+  }
+
+  // حالة الخادم: هل الصوت مفعّل؟
   fetch('/api/health').then(function (r) { return r.json(); }).then(function (h) {
-    voiceReady = !!h.elevenLabsConfigured;
-    statusEl.textContent = h.elevenLabsConfigured ? 'الصوت المستنسخ مفعّل' : 'الدردشة جاهزة';
-    if (!h.elevenLabsConfigured) statusEl.textContent += ' — الصوت بصوت الجهاز';
+    elevenLabsReady = !!h.elevenLabsConfigured;
+    updateVoiceReady();
   }).catch(function () { statusEl.textContent = 'الدردشة جاهزة'; });
 
-  addMessage('assistant', 'أهلاً بك في mkk Ai! كيف أستطيع مساعدتك اليوم؟');
+  addMessage('assistant', pub.welcomeMessage);
+  var welcomeBubble = messagesEl.lastChild;
+
+  fetch('/api/public-settings').then(function (r) { return r.json(); }).then(function (d) {
+    if (!d || !d.ok) return;
+    Object.keys(pub).forEach(function (k) { if (d[k] !== undefined) pub[k] = d[k]; });
+    if (d.assistantName) {
+      document.getElementById('assistantName').textContent = d.assistantName;
+      document.title = d.assistantName + ' — دردشة ذكاء اصطناعي';
+    }
+    if (d.welcomeMessage && welcomeBubble && history.length === 0) {
+      welcomeBubble.querySelector('span').textContent = d.welcomeMessage;
+    }
+    if (d.hintText) document.getElementById('hintText').textContent = d.hintText;
+    if (d.voiceButtonLabel) document.getElementById('voiceBtn').textContent = d.voiceButtonLabel;
+    if (d.inputPlaceholder) input.placeholder = d.inputPlaceholder;
+    if (d.consentText) document.getElementById('consentText').textContent = d.consentText;
+    updateVoiceReady();
+  }).catch(function () { /* تبقى القيم الافتراضية */ });
 
   function saveVisit(msgs) {
     // الحفظ يتم عبر الخادم فقط — المتصفح لا يتصل بـ Supabase مباشرة أبداً.
@@ -167,7 +203,7 @@
     fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: message, history: history.slice(-10), conversationId: conversationId, visitorName: visitorName })
+      body: JSON.stringify({ message: message, history: history.slice(-pub.historyMessages), conversationId: conversationId, visitorName: visitorName })
     }).then(function (r) { return r.json(); }).then(function (d) {
       thinking.remove();
       var reply = (d && d.reply) ? d.reply : 'عذراً، تعذّر الحصول على رد الآن. جرّب مجدداً.';
@@ -194,8 +230,25 @@
   document.getElementById('voiceBtn').addEventListener('click', function () { consentOverlay.classList.add('open'); });
   document.getElementById('cancelCallBtn').addEventListener('click', function () { consentOverlay.classList.remove('open'); });
 
-  function speak(text) {
+  // الرد الطويل يُنطق منه البداية فقط ثم الجملة المضحكة (من إعدادات
+  // مالك)، والنص الكامل يبقى مكتوباً في الدردشة. يوفر أيضاً رصيد الصوت.
+  function spokenText(text) {
+    var threshold = pub.longReplyThreshold || 800;
+    if (!text || text.length <= threshold) return text;
+    var cut = text.slice(0, Math.min(500, threshold));
+    var sentenceEnd = Math.max(cut.lastIndexOf('.'), cut.lastIndexOf('؟'), cut.lastIndexOf('!'), cut.lastIndexOf('\n'));
+    if (sentenceEnd > cut.length * 0.4) cut = cut.slice(0, sentenceEnd + 1);
+    else {
+      var space = cut.lastIndexOf(' ');
+      if (space > 0) cut = cut.slice(0, space);
+    }
+    var funny = /[\u0600-\u06FF]/.test(text) ? pub.funnyLineAr : pub.funnyLineNl;
+    return cut.trim() + ' ' + funny;
+  }
+
+  function speak(fullText) {
     if (!callActive) return;
+    var text = spokenText(fullText);
     // الصوت المستنسخ من الخادم أولاً؛ إن لم يكن مفعّلاً، صوت الجهاز.
     // أوقف الاستماع فوراً قبل نطق الرد، حتى لا يسمع الميكروفون صوت المساعد
     // ويعيد إرساله كأنه كلام المستخدم (سبب تكرار الصوت والرد).
@@ -224,7 +277,7 @@
     if (!callActive || ownerPlaying) { if (!ownerPlaying) speaking = false; return; }
     if (!('speechSynthesis' in window)) { speaking = false; startListening(); return; }
     var u = new SpeechSynthesisUtterance(text);
-    u.lang = 'ar-SA';
+    u.lang = pub.speechLanguage || 'ar-SA';
     speaking = true;
     u.onend = function () { speaking = false; if (callActive) startListening(); };
     u.onerror = function () { speaking = false; if (callActive) startListening(); };
@@ -245,7 +298,7 @@
       return;
     }
     recognition = new SR();
-    recognition.lang = 'ar-SA';
+    recognition.lang = pub.speechLanguage || 'ar-SA';
     // نتائج نهائية فقط، بلا نتائج مؤقتة: النتائج المؤقتة كانت تظهر كلامك
     // مرة، ثم تظهر النتيجة النهائية مرة ثانية، فيبدو الصوت مكرراً.
     recognition.interimResults = false;
@@ -271,7 +324,7 @@
         fetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: said, history: history.slice(-10), conversationId: conversationId, visitorName: visitorName })
+          body: JSON.stringify({ message: said, history: history.slice(-pub.historyMessages), conversationId: conversationId, visitorName: visitorName })
         }).then(function (r) { return r.json(); }).then(function (d) {
           var reply = (d && d.reply) ? d.reply : 'عذراً، تعذّر الحصول على رد الآن.';
           addMessage('assistant', reply);
