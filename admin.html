@@ -38,6 +38,11 @@
   .q:first-of-type { border-top: 0; }
   .q-text { font-size: 16px; line-height: 1.7; margin: 6px 0 10px; white-space: pre-wrap; word-break: break-word; }
   .hidden { display: none !important; }
+  .live-item { border: 1px solid #262c4d; border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; cursor: pointer; background: #11152a; }
+  .live-item.selected { border-color: #6c4cf1; background: #1b2142; }
+  .live-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #ff4d6d; margin-inline-end: 6px; }
+  .live-msgs { max-height: 380px; overflow-y: auto; margin-top: 10px; border: 1px solid #262c4d; border-radius: 12px; padding: 12px; background: #11152a; }
+  .recording { background: #b3372e !important; }
 </style>
 </head>
 <body>
@@ -59,6 +64,32 @@
 
   <!-- Dashboard -->
   <div id="dashView" class="hidden">
+    <section class="card">
+      <div class="row">
+        <h2 style="margin:0">🔴 مباشر الآن</h2>
+        <span class="muted" id="liveCount"></span>
+      </div>
+      <p class="muted" style="margin:8px 0 0">من يدردش مع المساعد الآن. اختر زائراً، سجّل رسالة بصوتك الحقيقي، وستصله وتُشغَّل عنده فوراً كأنها رد من المساعد، ثم يكمل الذكاء الاصطناعي كما كان.</p>
+      <div id="liveList" style="margin-top:12px"><p class="muted">جارٍ التحميل…</p></div>
+      <div id="liveDetail" class="hidden">
+        <div class="conv-meta" id="liveDetailTitle"></div>
+        <div id="liveMsgs" class="live-msgs"></div>
+        <div class="row" style="margin-top:12px">
+          <button id="recBtn" class="primary" style="width:auto">🎙️ سجّل رسالة صوتية</button>
+          <span class="muted" id="recStatus"></span>
+        </div>
+        <div id="recPreview" class="hidden" style="margin-top:10px">
+          <audio id="recAudio" controls style="width:100%"></audio>
+          <div class="row" style="margin-top:8px">
+            <button id="sendVoiceBtn" class="primary" style="width:auto">إرسال إلى الزائر</button>
+            <button id="discardVoiceBtn" class="ghost small">حذف التسجيل</button>
+          </div>
+        </div>
+        <p class="muted" id="sendStatus"></p>
+        <div id="sentVoice" style="margin-top:12px"></div>
+      </div>
+    </section>
+
     <section class="card">
       <h2>الأسئلة الموصَّلة إليك</h2>
       <div id="questions"><p class="muted">جارٍ التحميل…</p></div>
@@ -100,12 +131,14 @@
     $('loginView').classList.remove('hidden');
     $('dashView').classList.add('hidden');
     $('logoutBtn').classList.add('hidden');
+    stopLivePolling();
   }
   function showDash() {
     $('loginView').classList.add('hidden');
     $('dashView').classList.remove('hidden');
     $('logoutBtn').classList.remove('hidden');
     loadAll();
+    startLivePolling();
   }
 
   function loadQuestions() {
@@ -174,7 +207,237 @@
     });
   }
 
-  function loadAll() { loadQuestions(); loadConversations(); }
+  function loadAll() { loadLive(); loadQuestions(); loadConversations(); }
+
+  // ---------------- مباشر الآن + رسالة مالك الصوتية ----------------
+  var liveTimer = null;
+  var liveMsgTimer = null;
+  var selectedLiveId = null;
+  var selectedLiveName = '';
+  var liveMsgSig = '';
+
+  function startLivePolling() {
+    stopLivePolling();
+    liveTimer = setInterval(loadLive, 3000);
+    liveMsgTimer = setInterval(function () { if (selectedLiveId) loadLiveMessages(); }, 2000);
+  }
+  function stopLivePolling() {
+    if (liveTimer) clearInterval(liveTimer);
+    if (liveMsgTimer) clearInterval(liveMsgTimer);
+    liveTimer = null;
+    liveMsgTimer = null;
+  }
+
+  function loadLive() {
+    if (document.hidden) return;
+    return api('/api/live').then(function (r) {
+      var box = $('liveList');
+      if (r.status === 401) { showLogin(); return; }
+      if (!r.body || !r.body.ok) {
+        $('liveCount').textContent = '';
+        box.innerHTML = '<p class="muted">' + (r.body && r.body.error === 'database_not_configured'
+          ? 'قسم «مباشر الآن» يحتاج اتصال قاعدة البيانات المباشر (DATABASE_URL) وهو غير مفعّل.'
+          : 'تعذّر تحميل قائمة المباشر الآن.') + '</p>';
+        return;
+      }
+      var visitors = r.body.visitors || [];
+      $('liveCount').textContent = visitors.length ? visitors.length + ' الآن' : '';
+      if (!visitors.length) {
+        box.innerHTML = '<p class="muted">لا أحد يدردش الآن. عند دخول زائر سيظهر هنا فوراً.</p>';
+        return;
+      }
+      box.innerHTML = visitors.map(function (v) {
+        var secs = Math.max(0, Math.round((Date.now() - new Date(v.last_seen).getTime()) / 1000));
+        var preview = v.last_message ? String(v.last_message).slice(0, 80) : 'لم يكتب بعد';
+        return '<div class="live-item' + (v.conversation_id === selectedLiveId ? ' selected' : '') + '" data-live="' + esc(v.conversation_id) + '" data-name="' + esc(v.visitor_name || 'زائر') + '">' +
+          '<div class="conv-name"><span class="live-dot"></span>' + esc(v.visitor_name || 'زائر') +
+          ' <span class="muted">' + (v.mode === 'voice' ? '🎙️ دردشة صوتية' : '💬 دردشة كتابية') + '</span></div>' +
+          '<div class="conv-meta">' + (v.message_count || 0) + ' رسالة — آخر نشاط قبل ' + secs + ' ثانية</div>' +
+          '<div class="muted" style="margin-top:4px">' + esc(preview) + '</div>' +
+        '</div>';
+      }).join('');
+      Array.prototype.forEach.call(box.querySelectorAll('[data-live]'), function (el) {
+        el.addEventListener('click', function () {
+          selectLive(el.getAttribute('data-live'), el.getAttribute('data-name'));
+        });
+      });
+    }).catch(function () { /* keep the last list; next poll retries */ });
+  }
+
+  function selectLive(id, name) {
+    selectedLiveId = id;
+    selectedLiveName = name || 'زائر';
+    liveMsgSig = '';
+    sentVoiceSig = '';
+    $('liveDetail').classList.remove('hidden');
+    $('liveDetailTitle').textContent = 'محادثة: ' + selectedLiveName;
+    $('sendStatus').textContent = '';
+    loadLive();
+    loadLiveMessages();
+  }
+
+  function loadLiveMessages() {
+    if (!selectedLiveId || document.hidden) return;
+    loadSentVoice();
+    return api('/api/live/' + encodeURIComponent(selectedLiveId) + '/messages').then(function (r) {
+      if (r.status === 401) { showLogin(); return; }
+      var msgs = (r.body && r.body.messages) || [];
+      var sig = msgs.length + ':' + (msgs.length ? msgs[msgs.length - 1].id : '');
+      if (sig === liveMsgSig) return;
+      liveMsgSig = sig;
+      var box = $('liveMsgs');
+      box.innerHTML = msgs.length ? msgs.map(function (m) {
+        var who = m.role === 'assistant' ? 'mkk Ai' : selectedLiveName;
+        return '<div class="msg ' + (m.role === 'assistant' ? 'assistant' : 'user') + '">' +
+          '<span class="who">' + esc(who) + ' — ' + esc(fmtDate(m.created_at)) + '</span>' + esc(m.content) + '</div>';
+      }).join('') : '<p class="muted">لا رسائل بعد في هذه المحادثة.</p>';
+      box.scrollTop = box.scrollHeight;
+    }).catch(function () {});
+  }
+
+  // رسائل صوتية أرسلتها لهذه المحادثة، مع زر «مسح» لكل واحدة. الصوت
+  // نفسه يُمسح تلقائياً من التخزين فور تشغيله عند الزائر.
+  var sentVoiceSig = '';
+  function loadSentVoice() {
+    if (!selectedLiveId) return;
+    return api('/api/live/' + encodeURIComponent(selectedLiveId) + '/voice-messages').then(function (r) {
+      if (r.status === 401) { showLogin(); return; }
+      var list = (r.body && r.body.voiceMessages) || [];
+      var sig = list.map(function (v) { return v.id + (v.delivered_at ? ':d' : ':p'); }).join(',');
+      if (sig === sentVoiceSig) return;
+      sentVoiceSig = sig;
+      var box = $('sentVoice');
+      if (!list.length) { box.innerHTML = ''; return; }
+      box.innerHTML = '<div class="conv-meta" style="margin-bottom:8px">رسائل صوتية أرسلتها:</div>' + list.map(function (v) {
+        var state = v.delivered_at
+          ? 'تم تشغيلها عند الزائر وحُذف صوتها من التخزين'
+          : 'بانتظار التشغيل عند الزائر';
+        return '<div class="row" style="border-top:1px solid #262c4d;padding:8px 0">' +
+          '<span class="muted">🎙️ ' + esc(fmtDate(v.created_at)) + ' — ' + state + '</span>' +
+          '<button class="danger small" data-del-voice="' + esc(v.id) + '">مسح</button>' +
+        '</div>';
+      }).join('');
+      Array.prototype.forEach.call(box.querySelectorAll('[data-del-voice]'), function (btn) {
+        btn.addEventListener('click', function () {
+          if (!confirm('مسح هذه الرسالة الصوتية نهائياً؟')) return;
+          api('/api/live/voice-messages/' + encodeURIComponent(btn.getAttribute('data-del-voice')), { method: 'DELETE' })
+            .then(function () { sentVoiceSig = ''; loadSentVoice(); });
+        });
+      });
+    }).catch(function () {});
+  }
+
+  // تسجيل رسالة مالك الصوتية من اللوحة نفسها
+  var mediaRecorder = null;
+  var recChunks = [];
+  var recStream = null;
+  var recBlob = null;
+  var recTimerInt = null;
+  var recSeconds = 0;
+
+  function stopRecTracks() {
+    if (recStream) { recStream.getTracks().forEach(function (t) { t.stop(); }); recStream = null; }
+    if (recTimerInt) clearInterval(recTimerInt);
+    recTimerInt = null;
+  }
+
+  $('recBtn').addEventListener('click', function () {
+    if (mediaRecorder && mediaRecorder.state === 'recording') {
+      mediaRecorder.stop();
+      return;
+    }
+    if (!selectedLiveId) { $('recStatus').textContent = 'اختر زائراً من القائمة أولاً.'; return; }
+    if (!navigator.mediaDevices || !window.MediaRecorder) {
+      $('recStatus').textContent = 'متصفحك لا يدعم التسجيل الصوتي هنا. جرّب Chrome.';
+      return;
+    }
+    navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+      recStream = stream;
+      recChunks = [];
+      var mime = '';
+      // mp4 أولاً إن دعمه المتصفح، لأنه يُشغَّل على كل الأجهزة بما فيها آيفون،
+      // بينما webm/opus لا يعمل على Safari.
+      ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'].forEach(function (m) {
+        if (!mime && MediaRecorder.isTypeSupported(m)) mime = m;
+      });
+      mediaRecorder = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 48000 } : { audioBitsPerSecond: 48000 });
+      mediaRecorder.ondataavailable = function (e) { if (e.data && e.data.size) recChunks.push(e.data); };
+      mediaRecorder.onstop = function () {
+        stopRecTracks();
+        recBlob = new Blob(recChunks, { type: mediaRecorder.mimeType || 'audio/webm' });
+        $('recBtn').textContent = '🎙️ سجّل رسالة صوتية';
+        $('recBtn').classList.remove('recording');
+        $('recStatus').textContent = 'انتهى التسجيل (' + recSeconds + ' ثانية). اسمعه ثم أرسله.';
+        var url = URL.createObjectURL(recBlob);
+        $('recAudio').src = url;
+        $('recPreview').classList.remove('hidden');
+        $('sendStatus').textContent = '';
+      };
+      mediaRecorder.start();
+      recSeconds = 0;
+      $('recBtn').textContent = '⏹️ إيقاف التسجيل';
+      $('recBtn').classList.add('recording');
+      $('recStatus').textContent = 'جارٍ التسجيل… 0 ثانية';
+      recTimerInt = setInterval(function () {
+        recSeconds++;
+        $('recStatus').textContent = 'جارٍ التسجيل… ' + recSeconds + ' ثانية (الحد الأقصى ٦٠ ثانية)';
+        if (recSeconds >= 60 && mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
+      }, 1000);
+    }).catch(function () {
+      $('recStatus').textContent = 'تعذّر فتح الميكروفون. تحقق من إذن الميكروفون للمتصفح.';
+    });
+  });
+
+  $('discardVoiceBtn').addEventListener('click', function () {
+    recBlob = null;
+    $('recPreview').classList.add('hidden');
+    $('recStatus').textContent = '';
+    $('sendStatus').textContent = '';
+  });
+
+  $('sendVoiceBtn').addEventListener('click', function () {
+    if (!selectedLiveId || !recBlob) return;
+    if (recBlob.size > 1.5 * 1024 * 1024) {
+      $('sendStatus').textContent = 'التسجيل كبير جداً (الحد الأقصى حوالي ٦٠ ثانية / 1.5MB). سجّل رسالة أقصر.';
+      return;
+    }
+    $('sendVoiceBtn').disabled = true;
+    $('sendStatus').textContent = 'جارٍ الإرسال…';
+    recBlob.arrayBuffer().then(function (buf) {
+      var bytes = new Uint8Array(buf);
+      var binary = '';
+      var chunk = 0x8000;
+      for (var i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+      }
+      return api('/api/live/' + encodeURIComponent(selectedLiveId) + '/live-voice', {
+        method: 'POST',
+        body: JSON.stringify({ mimeType: recBlob.type || 'audio/webm', audioBase64: btoa(binary) })
+      });
+    }).then(function (r) {
+      $('sendVoiceBtn').disabled = false;
+      if (r.body && r.body.ok) {
+        $('sendStatus').textContent = 'تم إرسال رسالتك الصوتية ✅ ستُشغَّل عند الزائر فوراً.';
+        recBlob = null;
+        $('recPreview').classList.add('hidden');
+        $('recStatus').textContent = '';
+        liveMsgSig = '';
+        loadLiveMessages();
+      } else {
+        var errMap = {
+          audio_too_large: 'التسجيل كبير جداً (الحد الأقصى حوالي ٦٠ ثانية / 1.5MB). سجّل رسالة أقصر.',
+          invalid_audio_type: 'صيغة الصوت غير مدعومة في هذا المتصفح.',
+          invalid_audio: 'التسجيل غير صالح. سجّل مجدداً.',
+          database_not_configured: 'قاعدة البيانات المباشرة غير مفعّلة على الخادم.',
+          rate_limited: 'رسائل كثيرة في وقت قصير. انتظر قليلاً ثم جرّب مجدداً.'
+        };
+        $('sendStatus').textContent = (r.body && errMap[r.body.error]) || 'تعذّر الإرسال. جرّب مجدداً.';
+      }
+    }).catch(function () {
+      $('sendVoiceBtn').disabled = false;
+      $('sendStatus').textContent = 'تعذّر الإرسال. تحقق من الاتصال وجرّب مجدداً.';
+    });
+  });
 
   $('loginBtn').addEventListener('click', function () {
     $('loginError').textContent = '';

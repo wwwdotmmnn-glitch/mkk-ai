@@ -26,7 +26,14 @@ const { randomUUID, createHash, createHmac, timingSafeEqual } = require('crypto'
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-app.use(express.json({ limit: '200kb' }));
+const jsonParser = express.json({ limit: '200kb' });
+app.use((req, res, next) => {
+  // Owner voice messages carry base64 audio (up to ~1.5MB), so that one
+  // admin route gets its own larger parser below; everything else keeps
+  // the small default limit.
+  if (req.path.endsWith('/live-voice')) return next();
+  return jsonParser(req, res, next);
+});
 app.use(express.static(path.join(__dirname, 'public')));
 
 // ---------------------------------------------------------------------------
@@ -675,6 +682,12 @@ async function deleteConversationById(id) {
     try {
       await getPgPool().query('DELETE FROM public.visitor_messages WHERE conversation_id = $1', [id]);
       await getPgPool().query('DELETE FROM public.visitor_conversations WHERE id = $1', [id]);
+      // Best-effort cleanup of live/owner-voice rows for this conversation.
+      try {
+        await ensureLiveTables();
+        await getPgPool().query('DELETE FROM public.owner_voice_messages WHERE conversation_id = $1', [id]);
+        await getPgPool().query('DELETE FROM public.visitor_presence WHERE conversation_id = $1', [id]);
+      } catch (e) { /* live tables are optional */ }
       return { ok: true, deleted: true };
     } catch (e) {
       return { ok: false, status: 502, error: 'pg_error' };
@@ -693,6 +706,11 @@ async function deleteAllConversations() {
     try {
       await getPgPool().query('DELETE FROM public.visitor_messages');
       await getPgPool().query('DELETE FROM public.visitor_conversations');
+      try {
+        await ensureLiveTables();
+        await getPgPool().query('DELETE FROM public.owner_voice_messages');
+        await getPgPool().query('DELETE FROM public.visitor_presence');
+      } catch (e) { /* live tables are optional */ }
       return { ok: true, deleted: true };
     } catch (e) {
       return { ok: false, status: 502, error: 'pg_error' };
@@ -710,6 +728,241 @@ function sendOpResult(res, result) {
   const { ok, status, ...rest } = result;
   return res.json({ ok: true, ...rest });
 }
+
+// ---------------------------------------------------------------------------
+// Live presence + owner voice messages (مالك يتدخل بصوته الحقيقي)
+// ---------------------------------------------------------------------------
+// The visitor page sends a heartbeat every ~10s and polls every ~2s for
+// voice messages مالك recorded in his secret admin page («مباشر الآن»).
+// When one arrives it plays immediately in the visitor's chat, taking the
+// AI's place for that moment, then the AI continues as before. This is
+// record-then-send, not live streaming. It needs the direct Postgres
+// connection (DATABASE_URL); without it every endpoint below fails
+// gracefully and the chat behaves exactly as before. New tables are
+// created at runtime (CREATE TABLE IF NOT EXISTS) so مالك needs no SQL.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const OWNER_AUDIO_MAX_BYTES = 1.5 * 1024 * 1024;
+const OWNER_AUDIO_MIME_RE = /^audio\/(webm|ogg|mp4|mpeg|wav|x-m4a|aac)(;.*)?$/i;
+
+let liveTablesReady = null;
+function ensureLiveTables() {
+  if (!process.env.DATABASE_URL) return Promise.resolve(false);
+  if (!liveTablesReady) {
+    liveTablesReady = (async () => {
+      const pool = getPgPool();
+      await pool.query(`CREATE TABLE IF NOT EXISTS public.visitor_presence (
+        conversation_id uuid PRIMARY KEY,
+        visitor_name text,
+        mode text NOT NULL DEFAULT 'text',
+        last_seen timestamptz NOT NULL DEFAULT now(),
+        created_at timestamptz NOT NULL DEFAULT now()
+      )`);
+      await pool.query(`CREATE TABLE IF NOT EXISTS public.owner_voice_messages (
+        id uuid PRIMARY KEY,
+        conversation_id uuid NOT NULL,
+        mime_type text NOT NULL,
+        audio_base64 text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        delivered_at timestamptz
+      )`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS owner_voice_messages_pending_idx
+        ON public.owner_voice_messages (conversation_id, created_at)
+        WHERE delivered_at IS NULL`);
+      return true;
+    })().catch((e) => {
+      liveTablesReady = null; // let a later request retry
+      throw e;
+    });
+  }
+  return liveTablesReady;
+}
+
+// Tiny per-key rate limiter (best-effort per server instance, like the
+// login and voice limiters above).
+const liveHits = new Map();
+function liveRateLimited(key, maxPerMinute) {
+  const now = Date.now();
+  const hits = (liveHits.get(key) || []).filter((t) => now - t < 60_000);
+  if (hits.length >= maxPerMinute) { liveHits.set(key, hits); return true; }
+  hits.push(now);
+  liveHits.set(key, hits);
+  return false;
+}
+
+async function recordPresence(conversationId, visitorName, mode) {
+  if (!process.env.DATABASE_URL) return { ok: true, saved: false, reason: 'database_not_configured' };
+  try {
+    await ensureLiveTables();
+    await getPgPool().query(
+      `INSERT INTO public.visitor_presence (conversation_id, visitor_name, mode, last_seen)
+       VALUES ($1, $2, $3, now())
+       ON CONFLICT (conversation_id) DO UPDATE
+         SET visitor_name = COALESCE(EXCLUDED.visitor_name, public.visitor_presence.visitor_name),
+             mode = EXCLUDED.mode, last_seen = now()`,
+      [conversationId, visitorName || null, mode === 'voice' ? 'voice' : 'text']
+    );
+    return { ok: true, saved: true };
+  } catch (e) {
+    return { ok: true, saved: false, reason: 'pg_error' };
+  }
+}
+
+async function listLiveVisitors() {
+  if (!process.env.DATABASE_URL) return { ok: false, status: 503, error: 'database_not_configured' };
+  try {
+    await ensureLiveTables();
+    // Opportunistic cleanup so these tables stay tiny on the free tier:
+    // stale presence (>1 hour), undelivered clips older than a day (the
+    // visitor never came back), and delivered markers older than a week.
+    await getPgPool().query("DELETE FROM public.visitor_presence WHERE last_seen < now() - interval '1 hour'");
+    await getPgPool().query("DELETE FROM public.owner_voice_messages WHERE delivered_at IS NULL AND created_at < now() - interval '1 day'");
+    await getPgPool().query("DELETE FROM public.owner_voice_messages WHERE delivered_at IS NOT NULL AND delivered_at < now() - interval '7 days'");
+    const r = await getPgPool().query(
+      `SELECT p.conversation_id, p.visitor_name, p.mode, p.last_seen,
+              (SELECT count(*)::int FROM public.visitor_messages m WHERE m.conversation_id = p.conversation_id) AS message_count,
+              (SELECT m.content FROM public.visitor_messages m WHERE m.conversation_id = p.conversation_id ORDER BY m.created_at DESC LIMIT 1) AS last_message
+         FROM public.visitor_presence p
+        WHERE p.last_seen > now() - interval '30 seconds'
+        ORDER BY p.last_seen DESC
+        LIMIT 50`
+    );
+    return { ok: true, visitors: r.rows };
+  } catch (e) {
+    return { ok: false, status: 502, error: 'pg_error' };
+  }
+}
+
+async function listConversationMessages(conversationId) {
+  if (!process.env.DATABASE_URL) return { ok: false, status: 503, error: 'database_not_configured' };
+  try {
+    await ensureLiveTables();
+    const r = await getPgPool().query(
+      `SELECT id, role, content, created_at FROM public.visitor_messages
+        WHERE conversation_id = $1 ORDER BY created_at ASC LIMIT 200`,
+      [conversationId]
+    );
+    return { ok: true, messages: r.rows };
+  } catch (e) {
+    return { ok: false, status: 502, error: 'pg_error' };
+  }
+}
+
+async function saveOwnerVoiceMessage(conversationId, mimeType, audioBase64) {
+  if (!process.env.DATABASE_URL) return { ok: false, status: 503, error: 'database_not_configured' };
+  try {
+    await ensureLiveTables();
+    const pool = getPgPool();
+    // Make sure the conversation row exists so the placeholder message
+    // below can attach to it even if the visitor has not chatted yet.
+    await pool.query(
+      'INSERT INTO public.visitor_conversations (id, visitor_name) VALUES ($1, NULL) ON CONFLICT (id) DO NOTHING',
+      [conversationId]
+    );
+    const id = randomUUID();
+    await pool.query(
+      'INSERT INTO public.owner_voice_messages (id, conversation_id, mime_type, audio_base64) VALUES ($1, $2, $3, $4)',
+      [id, conversationId, mimeType, audioBase64]
+    );
+    // A neutral placeholder in the saved history (visible only in مالك's
+    // dashboard), so he can see where his voice message landed. The
+    // visitor sees no label at all — just a normal assistant voice reply.
+    await pool.query(
+      "INSERT INTO public.visitor_messages (conversation_id, role, content) VALUES ($1, 'assistant', '🎙️ رد صوتي')",
+      [conversationId]
+    );
+    return { ok: true, id };
+  } catch (e) {
+    return { ok: false, status: 502, error: 'pg_error' };
+  }
+}
+
+async function claimOwnerVoiceMessages(conversationId) {
+  if (!process.env.DATABASE_URL) return { ok: true, messages: [] };
+  try {
+    await ensureLiveTables();
+    // Claim atomically: each clip is handed to the visitor page once, and
+    // the stored audio is wiped in the same step so clips never pile up
+    // in storage — only a small delivered-marker row remains.
+    const r = await getPgPool().query(
+      `WITH pending AS (
+         SELECT id, mime_type, audio_base64, created_at
+           FROM public.owner_voice_messages
+          WHERE conversation_id = $1 AND delivered_at IS NULL
+          ORDER BY created_at ASC LIMIT 5
+          FOR UPDATE SKIP LOCKED
+       ), cleared AS (
+         UPDATE public.owner_voice_messages o
+            SET delivered_at = now(), audio_base64 = ''
+           FROM pending p WHERE o.id = p.id
+         RETURNING o.id
+       )
+       SELECT p.id, p.mime_type, p.audio_base64, p.created_at
+         FROM pending p JOIN cleared c ON c.id = p.id
+        ORDER BY p.created_at ASC`,
+      [conversationId]
+    );
+    const messages = (r.rows || [])
+      .map((m) => ({ id: m.id, mimeType: m.mime_type, audioBase64: m.audio_base64, createdAt: m.created_at }));
+    return { ok: true, messages };
+  } catch (e) {
+    return { ok: true, messages: [] };
+  }
+}
+
+async function listSentVoiceMessages(conversationId) {
+  if (!process.env.DATABASE_URL) return { ok: false, status: 503, error: 'database_not_configured' };
+  try {
+    await ensureLiveTables();
+    const r = await getPgPool().query(
+      `SELECT id, mime_type, created_at, delivered_at,
+              (audio_base64 <> '') AS has_audio,
+              length(audio_base64) AS audio_chars
+         FROM public.owner_voice_messages
+        WHERE conversation_id = $1
+        ORDER BY created_at DESC LIMIT 20`,
+      [conversationId]
+    );
+    return { ok: true, voiceMessages: r.rows };
+  } catch (e) {
+    return { ok: false, status: 502, error: 'pg_error' };
+  }
+}
+
+async function deleteSentVoiceMessage(id) {
+  if (!process.env.DATABASE_URL) return { ok: false, status: 503, error: 'database_not_configured' };
+  try {
+    await ensureLiveTables();
+    await getPgPool().query('DELETE FROM public.owner_voice_messages WHERE id = $1', [id]);
+    return { ok: true, deleted: true };
+  } catch (e) {
+    return { ok: false, status: 502, error: 'pg_error' };
+  }
+}
+
+// POST /api/presence { conversationId, visitorName?, mode? }
+// Lightweight heartbeat from the visitor page. Never fails the chat.
+app.post('/api/presence', async (req, res) => {
+  const body = req.body || {};
+  const conversationId = String(body.conversationId || '');
+  if (!UUID_RE.test(conversationId)) return res.status(400).json({ ok: false, error: 'invalid_conversation' });
+  if (liveRateLimited('presence:' + clientIp(req), 60)) return res.status(429).json({ ok: false, error: 'rate_limited' });
+  const result = await recordPresence(
+    conversationId,
+    body.visitorName ? String(body.visitorName).slice(0, 80) : null,
+    body.mode
+  );
+  res.json(result);
+});
+
+// GET /api/owner-messages?conversationId=<uuid>
+// The visitor page polls this; only that exact conversation's clips are
+// returned, and each clip is delivered once.
+app.get('/api/owner-messages', async (req, res) => {
+  const conversationId = String((req.query && req.query.conversationId) || '');
+  if (!UUID_RE.test(conversationId)) return res.status(400).json({ ok: false, error: 'invalid_conversation' });
+  if (liveRateLimited('poll:' + clientIp(req), 120)) return res.status(429).json({ ok: false, error: 'rate_limited' });
+  res.json(await claimOwnerVoiceMessages(conversationId));
+});
 
 // GET /api/forwarded?token=ADMIN_TOKEN
 // قائمة الأسئلة الموصَّلة إلى مالك بحالة new، ليقرأها مالك في تطبيق Muse.
@@ -865,6 +1118,59 @@ if (adminEnabled) {
 
   app.post(base + '/api/forwarded/:id/read', requireSession, async (req, res) => {
     sendOpResult(res, await markForwardedRead(req.params.id));
+  });
+
+  // «مباشر الآن»: who is in the chat right now, their messages live, and
+  // sending مالك's recorded voice message into a chosen conversation.
+  app.get(base + '/api/live', requireSession, async (req, res) => {
+    sendOpResult(res, await listLiveVisitors());
+  });
+
+  app.get(base + '/api/live/:id/messages', requireSession, async (req, res) => {
+    if (!UUID_RE.test(req.params.id)) return res.status(400).json({ ok: false, error: 'invalid_conversation' });
+    sendOpResult(res, await listConversationMessages(req.params.id));
+  });
+
+  const bigJsonParser = express.json({ limit: '2.5mb' });
+  app.post(
+    base + '/api/live/:id/live-voice',
+    requireSession,
+    (req, res, next) => bigJsonParser(req, res, (err) => {
+      if (err) return res.status(413).json({ ok: false, error: 'audio_too_large' });
+      next();
+    }),
+    async (req, res) => {
+      if (!UUID_RE.test(req.params.id)) return res.status(400).json({ ok: false, error: 'invalid_conversation' });
+      if (liveRateLimited('owner-voice:' + clientIp(req), 20)) {
+        return res.status(429).json({ ok: false, error: 'rate_limited' });
+      }
+      const mimeType = String((req.body && req.body.mimeType) || '');
+      const audioBase64 = String((req.body && req.body.audioBase64) || '');
+      if (!OWNER_AUDIO_MIME_RE.test(mimeType)) {
+        return res.status(400).json({ ok: false, error: 'invalid_audio_type' });
+      }
+      if (!audioBase64 || !/^[A-Za-z0-9+/=]+$/.test(audioBase64)) {
+        return res.status(400).json({ ok: false, error: 'invalid_audio' });
+      }
+      const approxBytes = Math.floor((audioBase64.length * 3) / 4);
+      if (approxBytes > OWNER_AUDIO_MAX_BYTES) {
+        return res.status(413).json({ ok: false, error: 'audio_too_large' });
+      }
+      sendOpResult(res, await saveOwnerVoiceMessage(req.params.id, mimeType, audioBase64));
+    }
+  );
+
+  // Sent voice messages for a conversation + manual «مسح» (delete), so
+  // مالك can remove a clip himself; delivered clips already have their
+  // audio wiped automatically and only a small marker row remains.
+  app.get(base + '/api/live/:id/voice-messages', requireSession, async (req, res) => {
+    if (!UUID_RE.test(req.params.id)) return res.status(400).json({ ok: false, error: 'invalid_conversation' });
+    sendOpResult(res, await listSentVoiceMessages(req.params.id));
+  });
+
+  app.delete(base + '/api/live/voice-messages/:msgId', requireSession, async (req, res) => {
+    if (!UUID_RE.test(req.params.msgId)) return res.status(400).json({ ok: false, error: 'invalid_message' });
+    sendOpResult(res, await deleteSentVoiceMessage(req.params.msgId));
   });
 }
 
