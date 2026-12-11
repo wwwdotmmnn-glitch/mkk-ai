@@ -580,6 +580,15 @@ app.get('/api/forwarded', async (req, res) => {
   if (!process.env.ADMIN_TOKEN || token !== process.env.ADMIN_TOKEN) {
     return res.status(403).json({ ok: false, error: 'غير مصرّح.' });
   }
+  // Direct Postgres path (no API keys).
+  if (process.env.DATABASE_URL) {
+    try {
+      const r = await getPgPool().query("SELECT id, question, visitor_name, created_at, status FROM public.forwarded_questions WHERE status = 'new' ORDER BY created_at DESC");
+      return res.json({ ok: true, questions: r.rows });
+    } catch (e) {
+      return res.status(502).json({ ok: false, error: 'pg_error' });
+    }
+  }
   const url = supabaseUrl();
   const key = supabaseWriteKey();
   if (!url || !key) return res.json({ ok: true, questions: [], reason: 'supabase_not_configured' });
@@ -599,6 +608,15 @@ app.post('/api/forwarded/:id/read', async (req, res) => {
   const token = req.query && req.query.token;
   if (!process.env.ADMIN_TOKEN || token !== process.env.ADMIN_TOKEN) {
     return res.status(403).json({ ok: false, error: 'غير مصرّح.' });
+  }
+  // Direct Postgres path (no API keys).
+  if (process.env.DATABASE_URL) {
+    try {
+      await getPgPool().query("UPDATE public.forwarded_questions SET status = 'read' WHERE id = $1", [req.params.id]);
+      return res.json({ ok: true });
+    } catch (e) {
+      return res.status(502).json({ ok: false, error: 'pg_error' });
+    }
   }
   const url = supabaseUrl();
   const key = supabaseWriteKey();
@@ -625,6 +643,22 @@ app.get('/api/recent', async (req, res) => {
   const token = req.query && req.query.token;
   if (!process.env.ADMIN_TOKEN || token !== process.env.ADMIN_TOKEN) {
     return res.status(403).json({ ok: false, error: 'غير مصرّح.' });
+  }
+  // Direct Postgres path (no API keys).
+  if (process.env.DATABASE_URL) {
+    try {
+      const limit = Math.min(parseInt(req.query.limit || '20', 10) || 20, 50);
+      const convs = await getPgPool().query('SELECT id, visitor_name, created_at FROM public.visitor_conversations ORDER BY created_at DESC LIMIT $1', [limit]);
+      const rows = convs.rows;
+      if (!rows.length) return res.json({ ok: true, conversations: [] });
+      const ids = rows.map((r) => r.id);
+      const msgs = await getPgPool().query('SELECT id, conversation_id, role, content, created_at FROM public.visitor_messages WHERE conversation_id = ANY($1) ORDER BY created_at ASC', [ids]);
+      const byConv = {};
+      for (const m of msgs.rows) (byConv[m.conversation_id] = byConv[m.conversation_id] || []).push(m);
+      return res.json({ ok: true, conversations: rows.map((c) => ({ ...c, messages: byConv[c.id] || [] })) });
+    } catch (e) {
+      return res.status(502).json({ ok: false, error: 'pg_error' });
+    }
   }
   const url = supabaseUrl();
   const key = supabaseWriteKey();
@@ -656,6 +690,16 @@ app.delete('/api/recent/:id', async (req, res) => {
   if (!process.env.ADMIN_TOKEN || token !== process.env.ADMIN_TOKEN) {
     return res.status(403).json({ ok: false, error: 'غير مصرّح.' });
   }
+  // Direct Postgres path (no API keys).
+  if (process.env.DATABASE_URL) {
+    try {
+      await getPgPool().query('DELETE FROM public.visitor_messages WHERE conversation_id = $1', [req.params.id]);
+      await getPgPool().query('DELETE FROM public.visitor_conversations WHERE id = $1', [req.params.id]);
+      return res.json({ ok: true, deleted: true });
+    } catch (e) {
+      return res.status(502).json({ ok: false, error: 'pg_error' });
+    }
+  }
   const id = encodeURIComponent(req.params.id);
   const delMsgs = await supabaseRequest(`/rest/v1/visitor_messages?conversation_id=eq.${id}`, { method: 'DELETE' });
   if (!delMsgs.ok) return res.status(502).json({ ok: false, error: `Supabase ${delMsgs.status}` });
@@ -668,6 +712,16 @@ app.post('/api/recent/delete-all', async (req, res) => {
   const token = req.query && req.query.token;
   if (!process.env.ADMIN_TOKEN || token !== process.env.ADMIN_TOKEN) {
     return res.status(403).json({ ok: false, error: 'غير مصرّح.' });
+  }
+  // Direct Postgres path (no API keys).
+  if (process.env.DATABASE_URL) {
+    try {
+      await getPgPool().query('DELETE FROM public.visitor_messages');
+      await getPgPool().query('DELETE FROM public.visitor_conversations');
+      return res.json({ ok: true, deleted: true });
+    } catch (e) {
+      return res.status(502).json({ ok: false, error: 'pg_error' });
+    }
   }
   const delMsgs = await supabaseRequest('/rest/v1/visitor_messages?id=neq.0', { method: 'DELETE' });
   if (!delMsgs.ok) return res.status(502).json({ ok: false, error: `Supabase ${delMsgs.status}` });
