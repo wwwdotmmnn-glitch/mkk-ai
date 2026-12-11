@@ -53,6 +53,22 @@
   .live-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #ff4d6d; margin-inline-end: 6px; }
   .live-msgs { max-height: 380px; overflow-y: auto; margin-top: 10px; border: 1px solid #262c4d; border-radius: 12px; padding: 12px; background: #11152a; }
   .recording { background: #b3372e !important; }
+  /* الإعدادات: أسطر صغيرة مطوية حسب الموضوع، تُفتح بالضغط */
+  .acc-item { border: 1px solid #262c4d; border-radius: 12px; margin-bottom: 10px; background: #11152a; overflow: hidden; }
+  .acc-head { width: 100%; display: flex; align-items: center; gap: 10px; min-height: 58px; padding: 12px 16px; background: transparent; color: #eef0ff; text-align: start; font-size: 16px; }
+  .acc-head:active { background: #1b2142; }
+  .acc-title { font-weight: 700; }
+  .acc-hint { color: #9aa3cf; font-size: 13px; font-weight: 400; }
+  .acc-dot { width: 9px; height: 9px; border-radius: 50%; background: #ffb020; flex: none; }
+  .acc-chevron { margin-inline-start: auto; color: #9aa3cf; font-size: 18px; transition: transform .25s ease; flex: none; }
+  .acc-item.open .acc-chevron { transform: rotate(180deg); }
+  .acc-item.open { border-color: #6c4cf1; }
+  .acc-body { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .3s ease; }
+  .acc-item.open .acc-body { grid-template-rows: 1fr; }
+  .acc-body-inner { overflow: hidden; min-height: 0; }
+  .acc-body-pad { padding: 4px 16px 16px; border-top: 1px solid #262c4d; }
+  .save-bar { position: sticky; bottom: 0; background: #171b31; padding: 12px 0 4px; margin-top: 6px; border-top: 1px solid #262c4d; }
+  .unsaved { color: #ffb020; font-size: 14px; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -103,31 +119,44 @@
     <section class="card">
       <h2>⚙️ الإعدادات</h2>
       <p class="muted" style="margin:0 0 6px">كل إعدادات التطبيق بيدك من هنا، دون تعديل أي كود. المفاتيح السرية وكلمة سر اللوحة فقط تبقى في Vercel لأمانك، ولا تظهر هنا أبداً.</p>
+      <p class="muted" style="margin:0 0 12px">اضغط على أي سطر لفتح إعداداته. لا يُحفظ أي تغيير إلا عند ضغط «حفظ الإعدادات» في الأسفل، فلا تخف من الضغط بالخطأ.</p>
       <p class="muted hidden" id="settingsDbNote" style="color:#ff8fab">قاعدة البيانات المباشرة (DATABASE_URL) غير مفعّلة، لذا تظهر القيم الافتراضية ولا يمكن الحفظ.</p>
-      <div id="settingsForm"><p class="muted">جارٍ تحميل الإعدادات…</p></div>
-      <div class="row" style="margin-top:6px">
-        <button id="saveSettingsBtn" class="primary" style="width:auto">حفظ الإعدادات</button>
-        <button id="resetSettingsBtn" class="danger small">استعادة الإعدادات الافتراضية</button>
+      <div id="settingsAccordion">
+        <div id="settingsForm"><p class="muted">جارٍ تحميل الإعدادات…</p></div>
+        <div class="acc-item" id="presetsGroup">
+          <button type="button" class="acc-head" aria-expanded="false">
+            <span><span class="acc-title">💬 الردود الجاهزة الخاصة بك</span><br>
+            <span class="acc-hint" id="presetCountHint">سؤال وجواب يرد بهما المساعد فوراً</span></span>
+            <span class="acc-chevron">▾</span>
+          </button>
+          <div class="acc-body"><div class="acc-body-inner"><div class="acc-body-pad">
+            <p class="muted" style="margin:8px 0 10px">سؤال وجواب يرد بهما المساعد فوراً عند مطابقة السؤال تماماً. ردّك هنا يغلب الرد الجاهز الأصلي إن تشابه السؤال، فتستطيع تغيير أي جواب بنفسك.</p>
+            <label for="presetQuestion">السؤال</label>
+            <input id="presetQuestion" placeholder="مثال: ما هي أوقات عمل مالك؟">
+            <label for="presetAnswer">الجواب</label>
+            <textarea id="presetAnswer" placeholder="الجواب الذي سيقوله المساعد"></textarea>
+            <label for="presetLang">اللغة</label>
+            <select id="presetLang">
+              <option value="ar">العربية</option>
+              <option value="nl">Nederlands (الهولندية)</option>
+            </select>
+            <div class="row">
+              <button id="addPresetBtn" class="primary" style="width:auto">إضافة الرد الجاهز</button>
+              <button id="cancelPresetEditBtn" class="ghost small hidden">إلغاء التعديل</button>
+            </div>
+            <p class="muted" id="presetStatus"></p>
+            <div id="presetList" style="margin-top:8px"><p class="muted">جارٍ التحميل…</p></div>
+          </div></div></div>
+        </div>
       </div>
-      <p class="muted" id="settingsStatus"></p>
-
-      <h3>💬 الردود الجاهزة الخاصة بك</h3>
-      <p class="muted" style="margin:0 0 10px">سؤال وجواب يرد بهما المساعد فوراً عند مطابقة السؤال تماماً. ردّك هنا يغلب الرد الجاهز الأصلي إن تشابه السؤال، فتستطيع تغيير أي جواب بنفسك.</p>
-      <label for="presetQuestion">السؤال</label>
-      <input id="presetQuestion" placeholder="مثال: ما هي أوقات عمل مالك؟">
-      <label for="presetAnswer">الجواب</label>
-      <textarea id="presetAnswer" placeholder="الجواب الذي سيقوله المساعد"></textarea>
-      <label for="presetLang">اللغة</label>
-      <select id="presetLang">
-        <option value="ar">العربية</option>
-        <option value="nl">Nederlands (الهولندية)</option>
-      </select>
-      <div class="row">
-        <button id="addPresetBtn" class="primary" style="width:auto">إضافة الرد الجاهز</button>
-        <button id="cancelPresetEditBtn" class="ghost small hidden">إلغاء التعديل</button>
+      <div class="save-bar">
+        <p class="unsaved hidden" id="unsavedNote" style="margin:0 0 8px">● لديك تغييرات غير محفوظة — اضغط «حفظ الإعدادات» لتطبيقها.</p>
+        <div class="row">
+          <button id="saveSettingsBtn" class="primary" style="width:auto">حفظ الإعدادات</button>
+          <button id="resetSettingsBtn" class="danger small">استعادة الإعدادات الافتراضية</button>
+        </div>
+        <p class="muted" id="settingsStatus"></p>
       </div>
-      <p class="muted" id="presetStatus"></p>
-      <div id="presetList" style="margin-top:8px"><p class="muted">جارٍ التحميل…</p></div>
     </section>
 
     <section class="card">
@@ -254,7 +283,7 @@
   var editingPresetId = null;
   // تعريف كل حقل: المفتاح، العنوان، النوع، والخيارات إن وجدت.
   var SETTING_GROUPS = [
-    { title: '🔊 الصوت', fields: [
+    { title: '🔊 الصوت', hint: 'معرف الصوت ونموذجه وحدود استخدامه', fields: [
       { key: 'voiceId', label: 'معرف الصوت في ElevenLabs (اتركه فارغاً لاستخدام الافتراضي من Vercel)', type: 'text', dir: 'ltr' },
       { key: 'clonedVoiceEnabled', label: 'الصوت المستنسخ مفعّل (إن أوقفته، تُقرأ الردود بصوت جهاز الزائر)', type: 'checkbox' },
       { key: 'ttsModel', label: 'نموذج الصوت', type: 'select', dir: 'ltr', options: ['eleven_multilingual_v2', 'eleven_flash_v2_5', 'eleven_turbo_v2_5', 'eleven_multilingual_v1', 'eleven_monolingual_v1'] },
@@ -263,12 +292,12 @@
       { key: 'voiceStability', label: 'ثبات الصوت (0 إلى 1)', type: 'number', min: 0, max: 1, step: 0.05 },
       { key: 'voiceSimilarity', label: 'تشابه الصوت مع صوتك (0 إلى 1)', type: 'number', min: 0, max: 1, step: 0.05 }
     ]},
-    { title: '👤 معلوماتك وشخصية المساعد', fields: [
+    { title: '👤 معلوماتك وشخصية المساعد', hint: 'ما يعرفه المساعد عنك وجواب «من أنت؟»', fields: [
       { key: 'malekInfo', label: 'معلومات عن مالك (يعرفها المساعد ويجيب منها عند السؤال عنك)', type: 'textarea' },
       { key: 'identityAnswerAr', label: 'جواب «من أنت؟» بالعربية', type: 'text' },
       { key: 'identityAnswerNl', label: 'جواب «Wie ben je?» بالهولندية', type: 'text', dir: 'ltr' }
     ]},
-    { title: '🌐 نصوص الموقع', fields: [
+    { title: '🌐 نصوص الموقع', hint: 'اسم المساعد والترحيب ونصوص الصفحة', fields: [
       { key: 'assistantName', label: 'اسم المساعد الظاهر في أعلى الصفحة', type: 'text' },
       { key: 'welcomeMessage', label: 'رسالة الترحيب', type: 'textarea' },
       { key: 'hintText', label: 'النص الإرشادي أسفل الصفحة', type: 'text' },
@@ -276,7 +305,7 @@
       { key: 'inputPlaceholder', label: 'النص داخل خانة الكتابة', type: 'text' },
       { key: 'consentText', label: 'نص الموافقة قبل الدردشة الصوتية', type: 'textarea' }
     ]},
-    { title: '🤖 الذكاء الاصطناعي', fields: [
+    { title: '🤖 الذكاء الاصطناعي', hint: 'النموذج وطول الردود ورسائل الاعتذار', fields: [
       { key: 'geminiModel', label: 'نموذج Gemini (يُجرَّب أولاً، ثم بقية النماذج عند الحاجة)', type: 'select', dir: 'ltr', options: ['gemini-3.5-flash-lite', 'gemini-3-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'] },
       { key: 'openaiModel', label: 'نموذج OpenAI الاحتياطي (إن وُجد مفتاحه في Vercel)', type: 'text', dir: 'ltr' },
       { key: 'temperature', label: 'حرارة الردود — الإبداع (0 دقيق، 2 مبدع جداً)', type: 'number', min: 0, max: 2, step: 0.1 },
@@ -285,7 +314,7 @@
       { key: 'fallbackAr', label: 'رد الاعتذار بالعربية عند تعذّر الإجابة', type: 'textarea' },
       { key: 'fallbackNl', label: 'رد الاعتذار بالهولندية عند تعذّر الإجابة', type: 'textarea', dir: 'ltr' }
     ]},
-    { title: '🎙️ الدردشة الصوتية', fields: [
+    { title: '🎙️ الدردشة الصوتية', hint: 'لغة الكلام وحد طول الرد المنطوق', fields: [
       { key: 'speechLanguage', label: 'لغة التعرف على صوت الزائر وقراءة الردود بصوت الجهاز', type: 'select', options: [
         { value: 'ar-SA', label: 'العربية' }, { value: 'nl-NL', label: 'Nederlands' },
         { value: 'en-US', label: 'English' }, { value: 'fr-FR', label: 'Français' } ] },
@@ -294,7 +323,7 @@
       { key: 'funnyLineNl', label: 'الجملة المضحكة بالهولندية عند إطالة الرد', type: 'textarea', dir: 'ltr' },
       { key: 'ownerVoiceMaxSeconds', label: 'أقصى طول لرسالتك الصوتية في «مباشر الآن» (ثانية)', type: 'number', min: 10, max: 120 }
     ]},
-    { title: '⚙️ خيارات عامة', fields: [
+    { title: '⚙️ خيارات عامة', hint: 'حفظ المحادثات وتوجيه الأسئلة إليك', fields: [
       { key: 'saveVisitorChats', label: 'حفظ محادثات الزوار في قاعدة البيانات', type: 'checkbox' },
       { key: 'forwardPersonalQuestions', label: 'توجيه الأسئلة الشخصية عنك إليك (سؤال التوصيل)', type: 'checkbox' },
       { key: 'forwardPrompt', label: 'نص سؤال التوصيل الذي يظهر للزائر', type: 'textarea' },
@@ -302,8 +331,43 @@
     ]}
   ];
 
+  // الأكورديون: كل موضوع سطر صغير مطوي، والضغط عليه يفتحه ويطوي غيره.
+  // لا يُحفظ شيء بالضغط أو الكتابة؛ الحفظ فقط بزر «حفظ الإعدادات».
+  var settingsSnapshot = null; // القيم كما حُمّلت أو حُفظت آخر مرة
+  var openGroupKey = null;     // الموضوع المفتوح حالياً (للحفاظ عليه عند إعادة التحميل)
+
+  function openAccItem(item) {
+    Array.prototype.forEach.call($('settingsAccordion').querySelectorAll('.acc-item'), function (el) {
+      var isTarget = el === item;
+      el.classList.toggle('open', isTarget);
+      var head = el.querySelector('.acc-head');
+      if (head) head.setAttribute('aria-expanded', isTarget ? 'true' : 'false');
+    });
+    openGroupKey = item ? (item.getAttribute('data-group') || item.id) : null;
+  }
+
+  function toggleAccItem(item) {
+    openAccItem(item.classList.contains('open') ? null : item);
+  }
+
+  // تنبيه «تغييرات غير محفوظة» + نقطة صفراء على سطر الموضوع المعدَّل
+  function refreshDirtyState() {
+    if (!settingsSnapshot) return;
+    var current = collectSettings();
+    var anyDirty = false;
+    SETTING_GROUPS.forEach(function (group, gi) {
+      var dirty = group.fields.some(function (f) {
+        return String(current[f.key]) !== String(settingsSnapshot[f.key]);
+      });
+      if (dirty) anyDirty = true;
+      var dot = $('acc-dot-' + gi);
+      if (dot) dot.classList.toggle('hidden', !dirty);
+    });
+    $('unsavedNote').classList.toggle('hidden', !anyDirty);
+  }
+
   function renderSettingsForm(settings) {
-    var html = SETTING_GROUPS.map(function (group) {
+    var html = SETTING_GROUPS.map(function (group, gi) {
       var fields = group.fields.map(function (f) {
         var id = 'set-' + f.key;
         var v = settings[f.key];
@@ -334,9 +398,24 @@
         }
         return '<label for="' + id + '">' + esc(f.label) + '</label>' + control;
       }).join('');
-      return '<h3>' + esc(group.title) + '</h3>' + fields;
+      return '<div class="acc-item" data-group="' + gi + '">' +
+        '<button type="button" class="acc-head" aria-expanded="false">' +
+          '<span><span class="acc-title">' + esc(group.title) + '</span>' +
+          (group.hint ? '<br><span class="acc-hint">' + esc(group.hint) + '</span>' : '') + '</span>' +
+          '<span class="acc-dot hidden" id="acc-dot-' + gi + '" title="تغييرات غير محفوظة"></span>' +
+          '<span class="acc-chevron">▾</span>' +
+        '</button>' +
+        '<div class="acc-body"><div class="acc-body-inner"><div class="acc-body-pad">' + fields + '</div></div></div>' +
+      '</div>';
     }).join('');
     $('settingsForm').innerHTML = html;
+    settingsSnapshot = collectSettings();
+    refreshDirtyState();
+    // إعادة فتح الموضوع الذي كان مفتوحاً قبل إعادة التحميل (مثلاً بعد الاستعادة)
+    if (openGroupKey !== null && openGroupKey !== 'presetsGroup') {
+      var item = $('settingsForm').querySelector('[data-group="' + openGroupKey + '"]');
+      if (item) openAccItem(item);
+    }
   }
 
   function collectSettings() {
@@ -353,6 +432,16 @@
     return out;
   }
 
+  // الضغط على سطر الموضوع يفتحه/يطويه فقط — لا يحفظ ولا يغيّر أي قيمة.
+  $('settingsAccordion').addEventListener('click', function (e) {
+    var head = e.target.closest ? e.target.closest('.acc-head') : null;
+    if (!head) return;
+    toggleAccItem(head.parentNode);
+  });
+  // الكتابة أو التبديل داخل الإعدادات يظهر تنبيه «غير محفوظة» فقط.
+  $('settingsForm').addEventListener('input', refreshDirtyState);
+  $('settingsForm').addEventListener('change', refreshDirtyState);
+
   function settingsErrorText(body) {
     if (body && body.error === 'database_not_configured') return 'قاعدة البيانات المباشرة غير مفعّلة على الخادم، لذا لا يمكن الحفظ.';
     if (body && body.error === 'pg_error') return 'تعذّر الحفظ في قاعدة البيانات. جرّب مجدداً.';
@@ -360,6 +449,9 @@
   }
 
   function renderPresetList(presets) {
+    $('presetCountHint').textContent = presets.length
+      ? presets.length + ' رد جاهز خاص بك — اضغط للعرض والإضافة'
+      : 'سؤال وجواب يرد بهما المساعد فوراً';
     var box = $('presetList');
     if (!presets.length) {
       box.innerHTML = '<p class="muted">لا ردود جاهزة خاصة بك بعد. أضف أول رد من النموذج أعلاه.</p>';
@@ -383,6 +475,7 @@
         $('presetLang').value = p.lang;
         $('addPresetBtn').textContent = 'حفظ تعديل الرد الجاهز';
         $('cancelPresetEditBtn').classList.remove('hidden');
+        openAccItem($('presetsGroup'));
         $('presetQuestion').focus();
       });
     });
@@ -398,21 +491,23 @@
     });
   }
 
-  function loadSettings() {
+  function loadSettings(forceRender) {
     return api('/api/settings').then(function (r) {
       if (r.status === 401) { showLogin(); return; }
       if (!r.body || !r.body.ok) {
-        $('settingsForm').innerHTML = '<p class="muted">تعذّر تحميل الإعدادات.</p>';
+        if (!settingsSnapshot) $('settingsForm').innerHTML = '<p class="muted">تعذّر تحميل الإعدادات.</p>';
         return;
       }
       $('settingsDbNote').classList.toggle('hidden', !!r.body.databaseConfigured);
-      renderSettingsForm(r.body.settings || {});
+      // إعادة تحميل بعد إضافة/حذف رد جاهز لا تمسح تعديلات إعدادات غير محفوظة
+      // ولا تطوي الموضوع المفتوح؛ الاستعادة وحدها تفرض إعادة الرسم.
+      if (forceRender || !settingsSnapshot) renderSettingsForm(r.body.settings || {});
       if (r.body.settings && r.body.settings.ownerVoiceMaxSeconds) {
         ownerVoiceMaxSeconds = r.body.settings.ownerVoiceMaxSeconds;
       }
       renderPresetList(r.body.customPresets || []);
     }).catch(function () {
-      $('settingsForm').innerHTML = '<p class="muted">تعذّر تحميل الإعدادات.</p>';
+      if (!settingsSnapshot) $('settingsForm').innerHTML = '<p class="muted">تعذّر تحميل الإعدادات.</p>';
     });
   }
 
@@ -423,6 +518,8 @@
       .then(function (r) {
         $('saveSettingsBtn').disabled = false;
         if (r.body && r.body.ok) {
+          settingsSnapshot = collectSettings();
+          refreshDirtyState();
           $('settingsStatus').textContent = 'تم حفظ الإعدادات ✅ تسري على الموقع فوراً.';
           if (r.body.settings && r.body.settings.ownerVoiceMaxSeconds) {
             ownerVoiceMaxSeconds = r.body.settings.ownerVoiceMaxSeconds;
@@ -441,7 +538,7 @@
     api('/api/settings/reset', { method: 'POST' }).then(function (r) {
       if (r.body && r.body.ok) {
         $('settingsStatus').textContent = 'تمت استعادة الإعدادات الافتراضية ✅';
-        loadSettings();
+        loadSettings(true);
       } else {
         $('settingsStatus').textContent = settingsErrorText(r.body);
       }
