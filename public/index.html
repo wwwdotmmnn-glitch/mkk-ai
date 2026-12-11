@@ -27,6 +27,11 @@
   .msg.voice-reply { cursor: pointer; min-width: 72px; text-align: center; font-size: 18px; }
   .msg .copy { display: block; margin-top: 6px; font-size: 12px; background: none; border: none; color: inherit; opacity: .7; cursor: pointer; padding: 0; }
   .voice-btn { margin: 0 16px 10px; width: calc(100% - 32px); background: #0e7c66; color: #fff; border: none; border-radius: 12px; padding: 13px; font: inherit; font-size: 16px; font-weight: 700; cursor: pointer; }
+  /* مبدّل لغة الدردشة الصوتية: العربية / Nederlands */
+  .lang-toggle { display: flex; gap: 8px; margin: 0 16px 10px; }
+  .card .lang-toggle { margin: 14px 0 0; }
+  .lang-btn { flex: 1; padding: 10px; border-radius: 12px; border: 1px solid #dde3ee; background: #f4f6fa; color: #131a26; font: inherit; font-weight: 700; cursor: pointer; }
+  .lang-btn.active { background: #0e7c66; border-color: #0e7c66; color: #fff; }
   .composer { display: flex; gap: 8px; padding: 10px 16px 16px; border-top: 1px solid #dde3ee; }
   .composer input { flex: 1; border: 1px solid #dde3ee; border-radius: 12px; padding: 12px; font: inherit; }
   .composer button { background: #0e7c66; color: #fff; border: none; border-radius: 12px; padding: 0 18px; font: inherit; font-weight: 700; cursor: pointer; }
@@ -57,6 +62,10 @@
 
   <main id="messages" aria-live="polite"></main>
 
+  <div class="lang-toggle" role="group" aria-label="لغة الدردشة الصوتية / Taal van de spraakchat">
+    <button class="lang-btn active" type="button" data-lang="ar-SA" aria-pressed="true">العربية</button>
+    <button class="lang-btn" type="button" data-lang="nl-NL" aria-pressed="false">Nederlands</button>
+  </div>
   <button class="voice-btn" id="voiceBtn" type="button">🎙️ دردشة صوتية</button>
 
   <form class="composer" id="composer">
@@ -71,6 +80,10 @@
   <div class="card">
     <h2 id="consentTitle">دردشة صوتية مع mkk Ai</h2>
     <p id="consentText">بالضغط على «بدء الدردشة الصوتية» أنت توافق على استخدام الميكروفون. كلامك يُحوَّل إلى نص في متصفحك، ويُحفظ نص المحادثة في هذه المحادثة، وتُقرأ الردود بصوت مالك المستنسخ عندما تكون خدمة الصوت مفعّلة على الخادم، وإلا بصوت جهازك.</p>
+    <div class="lang-toggle" role="group" aria-label="لغة الدردشة الصوتية / Taal van de spraakchat">
+      <button class="lang-btn active" type="button" data-lang="ar-SA" aria-pressed="true">العربية</button>
+      <button class="lang-btn" type="button" data-lang="nl-NL" aria-pressed="false">Nederlands</button>
+    </div>
     <div class="row">
       <button class="primary" id="startCallBtn" type="button">بدء الدردشة الصوتية</button>
       <button class="secondary" id="cancelCallBtn" type="button">إلغاء</button>
@@ -83,6 +96,10 @@
   <div class="card">
     <h2 id="callTitle">دردشة صوتية مع mkk Ai</h2>
     <div id="callTimer">00:00</div>
+    <div class="lang-toggle" role="group" aria-label="لغة الدردشة الصوتية / Taal van de spraakchat">
+      <button class="lang-btn active" type="button" data-lang="ar-SA" aria-pressed="true">العربية</button>
+      <button class="lang-btn" type="button" data-lang="nl-NL" aria-pressed="false">Nederlands</button>
+    </div>
     <p id="callStatus">تحدث الآن…</p>
     <div id="liveTranscript" aria-live="polite"></div>
     <div class="row">
@@ -151,6 +168,57 @@
     statusEl.textContent = voiceReady ? 'الصوت المستنسخ مفعّل' : 'الدردشة جاهزة — الصوت بصوت الجهاز';
   }
 
+  // لغة الدردشة الصوتية: الافتراضي من إعدادات لوحة مالك (speechLanguage)،
+  // والزائر يستطيع التبديل بنفسه بين العربية وNederlands من المبدّل الظاهر
+  // قرب زر الدردشة الصوتية وداخل شاشتي الموافقة والدردشة. قبل أي اختيار
+  // يدوي، تُكتشف اللغة تلقائياً من كلام الزائر؛ وبعد اختياره يدوياً نحترمه
+  // ولا نبدّله من ورائه.
+  var voiceLanguage = 'ar-SA';
+  var languageManuallyChosen = false;
+  function normalizeVoiceLanguage(lang) {
+    return (typeof lang === 'string' && lang.toLowerCase().indexOf('nl') === 0) ? 'nl-NL' : 'ar-SA';
+  }
+  function setVoiceLanguage(lang, manual) {
+    voiceLanguage = normalizeVoiceLanguage(lang);
+    if (manual) languageManuallyChosen = true;
+    var buttons = document.querySelectorAll('.lang-btn');
+    for (var i = 0; i < buttons.length; i++) {
+      var isActive = buttons[i].getAttribute('data-lang') === voiceLanguage;
+      buttons[i].classList.toggle('active', isActive);
+      buttons[i].setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    }
+    // طبّق فوراً على التعرّف الصوتي، حتى أثناء الدردشة: إن كان يستمع الآن
+    // نوقفه فيعيد onend تشغيله باللغة الجديدة، وإلا تُستعمل عند الاستماع التالي.
+    if (typeof recognition !== 'undefined' && recognition) {
+      recognition.lang = voiceLanguage;
+      if (typeof callActive !== 'undefined' && callActive && typeof listening !== 'undefined' && listening) {
+        try { recognition.stop(); } catch (e) {}
+      }
+    }
+  }
+  var langButtons = document.querySelectorAll('.lang-btn');
+  for (var lb = 0; lb < langButtons.length; lb++) {
+    langButtons[lb].addEventListener('click', function () {
+      setVoiceLanguage(this.getAttribute('data-lang'), true);
+    });
+  }
+  // كشف بسيط ومتوقّع: حروف عربية → العربية، وكلمات هولندية شائعة → Nederlands.
+  function detectVoiceLanguage(text) {
+    if (!text) return null;
+    if (/[\u0600-\u06FF]/.test(text)) return 'ar-SA';
+    var words = ' ' + text.toLowerCase().replace(/[^a-zà-ÿ]+/g, ' ') + ' ';
+    var dutch = [' ik ', ' je ', ' jij ', ' het ', ' de ', ' een ', ' van ', ' en ', ' is ', ' ben ', ' wie ', ' wat ', ' waar ', ' wanneer ', ' waarom ', ' hoe ', ' kan ', ' kunt ', ' wil ', ' graag ', ' dank ', ' hallo ', ' goedemorgen ', ' goedemiddag ', ' onderhoud ', ' ketel ', ' verwarming ', ' afspraak ', ' prijs ', ' kosten ', ' werken ', ' mijn ', ' uw ', ' alsjeblieft ', ' alstublieft '];
+    for (var i = 0; i < dutch.length; i++) {
+      if (words.indexOf(dutch[i]) !== -1) return 'nl-NL';
+    }
+    return null;
+  }
+  function autoDetectVoiceLanguage(text) {
+    if (languageManuallyChosen) return;
+    var detected = detectVoiceLanguage(text);
+    if (detected && detected !== voiceLanguage) setVoiceLanguage(detected, false);
+  }
+
   // حالة الخادم: هل الصوت مفعّل؟
   fetch('/api/health').then(function (r) { return r.json(); }).then(function (h) {
     elevenLabsReady = !!h.elevenLabsConfigured;
@@ -174,6 +242,8 @@
     if (d.voiceButtonLabel) document.getElementById('voiceBtn').textContent = d.voiceButtonLabel;
     if (d.inputPlaceholder) input.placeholder = d.inputPlaceholder;
     if (d.consentText) document.getElementById('consentText').textContent = d.consentText;
+    // لغة الصوت الافتراضية من لوحة مالك، ما لم يكن الزائر اختار بنفسه أصلاً.
+    if (!languageManuallyChosen) setVoiceLanguage(pub.speechLanguage, false);
     updateVoiceReady();
   }).catch(function () { /* تبقى القيم الافتراضية */ });
 
@@ -191,6 +261,7 @@
   function sendMessage(text) {
     var message = (text || input.value || '').trim();
     if (!message) return;
+    autoDetectVoiceLanguage(message);
     input.value = '';
     addMessage('user', message);
     history.push({ role: 'user', content: message });
@@ -277,7 +348,8 @@
     if (!callActive || ownerPlaying) { if (!ownerPlaying) speaking = false; return; }
     if (!('speechSynthesis' in window)) { speaking = false; startListening(); return; }
     var u = new SpeechSynthesisUtterance(text);
-    u.lang = pub.speechLanguage || 'ar-SA';
+    // لغة الرد نفسه أولاً (رد هولندي يُنطق بالهولندية)، وإلا لغة المبدّل.
+    u.lang = detectVoiceLanguage(text) || voiceLanguage;
     speaking = true;
     u.onend = function () { speaking = false; if (callActive) startListening(); };
     u.onerror = function () { speaking = false; if (callActive) startListening(); };
@@ -298,7 +370,7 @@
       return;
     }
     recognition = new SR();
-    recognition.lang = pub.speechLanguage || 'ar-SA';
+    recognition.lang = voiceLanguage;
     // نتائج نهائية فقط، بلا نتائج مؤقتة: النتائج المؤقتة كانت تظهر كلامك
     // مرة، ثم تظهر النتيجة النهائية مرة ثانية، فيبدو الصوت مكرراً.
     recognition.interimResults = false;
@@ -316,6 +388,7 @@
         listening = false;
         try { recognition.stop(); } catch (err) {}
         var said = finalText.trim();
+        autoDetectVoiceLanguage(said);
         // كلامك يظهر مرة واحدة فقط: في نص المحادثة العام، وليس في مربع
         // النسخ المباشر أثناء الدردشة الصوتية. مربع الدردشة الصوتية يعرض رد المساعد فقط.
         addMessage('user', said);
