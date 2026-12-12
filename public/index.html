@@ -9,80 +9,135 @@
   * { box-sizing: border-box; }
   html, body { height: 100%; }
   body {
-    margin: 0; background: #eef1f6; color: #131a26;
+    margin: 0; color: #f4f2ff;
     font-family: system-ui, -apple-system, "Segoe UI", Tahoma, Arial, sans-serif;
+    background:
+      radial-gradient(900px 500px at 85% -10%, rgba(124,58,237,.45), transparent 60%),
+      radial-gradient(800px 500px at 10% 110%, rgba(20,184,166,.35), transparent 60%),
+      linear-gradient(160deg, #0b0620 0%, #150a33 55%, #071826 100%);
+    background-attachment: fixed;
   }
-  /* ملاحظة: لا نستورد أي خط خارجي هنا عمداً، حتى لا يحجب رسم الصفحة
-     إن تعلّق خادم الخطوط (سبب الشاشة البيضاء في النسخة السابقة). */
-  .app { max-width: 760px; margin: 0 auto; min-height: 100%; display: flex; flex-direction: column; background: #fff; box-shadow: 0 0 30px rgba(19,26,38,.08); }
-  header { padding: 14px 16px; border-bottom: 1px solid #dde3ee; display: flex; align-items: center; gap: 10px; }
-  .logo { width: 42px; height: 42px; border-radius: 12px; background: #0e7c66; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 18px; }
-  header h1 { font-size: 20px; margin: 0; }
-  header p { margin: 2px 0 0; color: #4a5568; font-size: 13px; }
-  .status { margin-inline-start: auto; font-size: 12px; color: #4a5568; background: #f4f6fa; border: 1px solid #dde3ee; border-radius: 999px; padding: 6px 10px; white-space: nowrap; }
-  #messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
-  .msg { max-width: 85%; padding: 10px 12px; border-radius: 14px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
-  .msg.user { align-self: flex-start; background: #0e7c66; color: #fff; border-bottom-right-radius: 4px; }
-  .msg.assistant { align-self: flex-end; background: #f4f6fa; border: 1px solid #dde3ee; border-bottom-left-radius: 4px; }
-  .msg .copy { display: block; margin-top: 6px; font-size: 12px; background: none; border: none; color: inherit; opacity: .7; cursor: pointer; padding: 0; }
-  .voice-btn { margin: 0 16px 10px; width: calc(100% - 32px); background: #0e7c66; color: #fff; border: none; border-radius: 12px; padding: 13px; font: inherit; font-size: 16px; font-weight: 700; cursor: pointer; }
-  /* مبدّل لغة الدردشة الصوتية: العربية / Nederlands */
-  .lang-toggle { display: flex; gap: 8px; margin: 0 16px 10px; }
-  .card .lang-toggle { margin: 14px 0 0; }
-  .lang-btn { flex: 1; padding: 10px; border-radius: 12px; border: 1px solid #dde3ee; background: #f4f6fa; color: #131a26; font: inherit; font-weight: 700; cursor: pointer; }
-  .lang-btn.active { background: #0e7c66; border-color: #0e7c66; color: #fff; }
-  .composer { display: flex; gap: 8px; padding: 10px 16px 16px; border-top: 1px solid #dde3ee; }
-  .composer input { flex: 1; border: 1px solid #dde3ee; border-radius: 12px; padding: 12px; font: inherit; }
-  .composer button { background: #0e7c66; color: #fff; border: none; border-radius: 12px; padding: 0 18px; font: inherit; font-weight: 700; cursor: pointer; }
+  .app { max-width: 820px; margin: 0 auto; min-height: 100dvh; display: flex; flex-direction: column; }
+  header { padding: 18px 20px 10px; display: flex; align-items: center; gap: 14px; }
+  .logo {
+    width: 54px; height: 54px; border-radius: 50%; flex: none;
+    background: radial-gradient(circle at 32% 30%, #a5f3fc, #22d3ee 32%, #7c3aed 68%, #2e1065 100%);
+    box-shadow: 0 0 28px rgba(124,58,237,.75), 0 0 10px rgba(34,211,238,.8), inset 0 0 14px rgba(255,255,255,.35);
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 800; font-size: 15px; color: #fff; letter-spacing: .5px;
+    animation: breathe 4.5s ease-in-out infinite;
+  }
+  @keyframes breathe { 0%,100% { transform: scale(1); } 50% { transform: scale(1.06); } }
+  header h1 { font-size: 30px; margin: 0; letter-spacing: .5px;
+    background: linear-gradient(90deg,#fff,#c4b5fd,#67e8f9); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  header .tagline { margin: 3px 0 0; color: #c9c4e8; font-size: 13.5px; }
+  .status { margin-inline-start: auto; font-size: 12px; color: #a7f3d0; background: rgba(20,184,166,.14);
+    border: 1px solid rgba(45,212,191,.45); border-radius: 999px; padding: 7px 12px; white-space: nowrap; }
+  #messages { flex: 1; overflow-y: auto; padding: 18px 18px 8px; display: flex; flex-direction: column; gap: 12px; }
+  .msg { max-width: 86%; padding: 13px 16px; border-radius: 20px; line-height: 1.85; font-size: 16.5px;
+    white-space: pre-wrap; word-break: break-word; animation: rise .35s ease both; }
+  @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  .msg.user { align-self: flex-start; color: #fff; border-end-start-radius: 6px;
+    background: linear-gradient(135deg,#7c3aed,#4f46e5); box-shadow: 0 8px 24px rgba(124,58,237,.4); }
+  .msg.assistant { align-self: flex-end; border-end-end-radius: 6px; color: #f1efff;
+    background: rgba(255,255,255,.07); border: 1px solid rgba(167,139,250,.35);
+    box-shadow: 0 8px 24px rgba(0,0,0,.35); backdrop-filter: blur(8px); }
+  .msg .copy { display: block; margin-top: 7px; font-size: 12px; background: none; border: none; color: #a5b4fc; opacity: .9; cursor: pointer; padding: 0; font: inherit; }
+  .controls { padding: 6px 18px 4px; }
+  .lang-toggle { display: flex; gap: 6px; margin: 0 auto 12px; max-width: 340px; padding: 5px;
+    background: rgba(255,255,255,.06); border: 1px solid rgba(167,139,250,.35); border-radius: 999px; }
+  .lang-btn { flex: 1; padding: 9px; border-radius: 999px; border: none; background: transparent; color: #c9c4e8; font: inherit; font-weight: 700; cursor: pointer; transition: all .25s; }
+  .lang-btn.active { background: linear-gradient(135deg,#7c3aed,#0ea5b7); color: #fff; box-shadow: 0 4px 16px rgba(124,58,237,.55); }
+  .voice-btn { width: 100%; border: none; border-radius: 999px; padding: 17px; font: inherit; font-size: 19px; font-weight: 800; cursor: pointer; color: #fff;
+    background: linear-gradient(90deg,#7c3aed,#db2777 55%,#f59e0b 130%);
+    box-shadow: 0 12px 34px rgba(219,39,119,.45), inset 0 1px 0 rgba(255,255,255,.35); transition: transform .15s; }
+  .voice-btn:active { transform: scale(.985); }
+  .composer { display: flex; gap: 10px; padding: 12px 18px 8px; }
+  .composer input { flex: 1; border: 1px solid rgba(167,139,250,.4); border-radius: 999px; padding: 15px 20px; font: inherit; font-size: 16.5px;
+    background: rgba(255,255,255,.07); color: #fff; outline: none; }
+  .composer input::placeholder { color: #9d97c4; }
+  .composer input:focus { border-color: #22d3ee; box-shadow: 0 0 0 3px rgba(34,211,238,.25); }
+  .composer button { border: none; border-radius: 999px; padding: 0 26px; font: inherit; font-weight: 800; font-size: 16px; cursor: pointer; color: #06202b;
+    background: linear-gradient(135deg,#67e8f9,#2dd4bf); box-shadow: 0 8px 22px rgba(45,212,191,.4); }
   .composer button:disabled, .voice-btn:disabled { opacity: .6; cursor: wait; }
-  .hint { text-align: center; color: #7c879c; font-size: 12px; padding: 0 16px 14px; }
-  /* شاشة الموافقة على الدردشة الصوتية */
-  .overlay { position: fixed; inset: 0; background: rgba(19,26,38,.55); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 10; }
+  .hint { text-align: center; color: #8f89b8; font-size: 12.5px; padding: 2px 18px 16px; margin: 0; }
+  .overlay { position: fixed; inset: 0; background: rgba(5,2,18,.72); backdrop-filter: blur(10px);
+    display: none; align-items: center; justify-content: center; padding: 18px; z-index: 20; }
   .overlay.open { display: flex; }
-  .card { background: #fff; border-radius: 18px; max-width: 480px; width: 100%; padding: 22px; line-height: 1.8; }
-  .card h2 { margin: 0 0 8px; font-size: 20px; }
-  .card .row { display: flex; gap: 8px; margin-top: 16px; }
-  .card .row button { flex: 1; padding: 12px; border-radius: 12px; font: inherit; font-weight: 700; cursor: pointer; }
-  .primary { background: #0e7c66; color: #fff; border: none; }
-  .secondary { background: #f4f6fa; border: 1px solid #dde3ee; }
-  .danger { background: #b3372e; color: #fff; border: none; }
-  #callTimer { font-size: 28px; font-weight: 700; text-align: center; margin: 8px 0; }
-  #liveTranscript { background: #f4f6fa; border: 1px solid #dde3ee; border-radius: 12px; min-height: 90px; padding: 12px; white-space: pre-wrap; }
-  #callStatus { text-align: center; color: #4a5568; }
+  .card { width: 100%; max-width: 520px; padding: 28px; border-radius: 28px; line-height: 1.9; color: #f1efff;
+    background: linear-gradient(165deg, rgba(76,29,149,.55), rgba(8,47,73,.55));
+    border: 1px solid rgba(167,139,250,.5); box-shadow: 0 30px 80px rgba(0,0,0,.6), 0 0 40px rgba(124,58,237,.35); }
+  .card h2 { margin: 0 0 10px; font-size: 24px; text-align: center; }
+  .card .row { display: flex; gap: 10px; margin-top: 20px; }
+  .card .row button { flex: 1; padding: 15px; border-radius: 999px; font: inherit; font-weight: 800; font-size: 16px; cursor: pointer; }
+  .primary { background: linear-gradient(90deg,#7c3aed,#db2777); color: #fff; border: none; box-shadow: 0 10px 26px rgba(219,39,119,.45); }
+  .secondary { background: rgba(255,255,255,.08); border: 1px solid rgba(167,139,250,.45); color: #e9e6ff; }
+  .danger { background: linear-gradient(135deg,#ef4444,#b91c1c); color: #fff; border: none; box-shadow: 0 10px 26px rgba(239,68,68,.4); }
+  /* وضع الصوت الكامل: الكرة الحية */
+  #callOverlay { padding: 0; background: radial-gradient(800px 600px at 50% 38%, rgba(124,58,237,.5), transparent 65%), linear-gradient(170deg,#0b0620,#150a33 60%,#071826); }
+  .call-screen { width: 100%; max-width: 640px; min-height: 100dvh; margin: 0 auto; padding: 30px 22px 26px;
+    display: flex; flex-direction: column; align-items: center; text-align: center; }
+  .call-screen h2 { margin: 0; font-size: 26px;
+    background: linear-gradient(90deg,#fff,#c4b5fd,#67e8f9); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  #callTimer { color: #a5b4fc; font-size: 16px; margin-top: 6px; font-variant-numeric: tabular-nums; }
+  .orb-wrap { flex: 1; display: flex; align-items: center; justify-content: center; width: 100%; padding: 26px 0; }
+  #orbBtn { position: relative; width: min(62vw, 300px); height: min(62vw, 300px); border-radius: 50%; border: none; cursor: pointer; padding: 0;
+    background: radial-gradient(circle at 34% 30%, #cffafe, #22d3ee 30%, #818cf8 55%, #7c3aed 78%, #2e1065 100%);
+    box-shadow: 0 0 90px rgba(124,58,237,.85), 0 0 34px rgba(34,211,238,.8), inset 0 0 60px rgba(255,255,255,.35), inset -30px -40px 80px rgba(30,10,80,.65);
+    transition: transform .4s ease, filter .4s ease; }
+  #orbBtn::before, #orbBtn::after { content: ""; position: absolute; inset: -16px; border-radius: 50%;
+    border: 2px solid rgba(103,232,249,.35); animation: ring 3.2s ease-out infinite; }
+  #orbBtn::after { animation-delay: 1.6s; }
+  @keyframes ring { 0% { transform: scale(.92); opacity: .8; } 100% { transform: scale(1.22); opacity: 0; } }
+  #orbBtn.listening { animation: orbListen 1.5s ease-in-out infinite; }
+  #orbBtn.thinking { animation: orbThink 2.6s ease-in-out infinite; filter: hue-rotate(38deg) saturate(1.25); }
+  #orbBtn.speaking { animation: orbSpeak .72s ease-in-out infinite; }
+  @keyframes orbListen { 0%,100% { transform: scale(1); } 50% { transform: scale(1.045); } }
+  @keyframes orbThink { 0%,100% { transform: scale(.97) rotate(0deg); } 50% { transform: scale(1.02) rotate(4deg); } }
+  @keyframes orbSpeak { 0%,100% { transform: scale(1); } 30% { transform: scale(1.09); } 60% { transform: scale(1.03); } }
+  #callStatus { font-size: 21px; font-weight: 800; margin: 0 0 10px; color: #fff; }
+  #liveTranscript { color: #d9d4ff; font-size: 17px; line-height: 1.9; min-height: 64px; max-height: 22dvh; overflow-y: auto; white-space: pre-wrap; padding: 0 6px; }
+  .call-actions { display: flex; gap: 12px; width: 100%; margin-top: 18px; }
+  .call-actions button { flex: 1; padding: 16px; border-radius: 999px; font: inherit; font-weight: 800; font-size: 16.5px; cursor: pointer; }
+  @media (max-width: 560px) {
+    header h1 { font-size: 25px; } .status { display: none; }
+    .msg { max-width: 92%; } .composer button { padding: 0 20px; }
+  }
 </style>
 </head>
 <body>
 <div class="app">
   <header>
     <div class="logo">mkk</div>
-    <div><h1 id="assistantName">mkk Ai</h1></div>
+    <div>
+      <h1 id="assistantName">mkk Ai</h1>
+      <p class="tagline" id="tagline">ذكاء اصطناعي بصوت مالك الخياط وحضوره</p>
+    </div>
     <span class="status" id="status">جارٍ التحقق…</span>
   </header>
 
   <main id="messages" aria-live="polite"></main>
 
-  <div class="lang-toggle" role="group" aria-label="لغة الدردشة الصوتية / Taal van de spraakchat">
-    <button class="lang-btn active" type="button" data-lang="ar-SA" aria-pressed="true">العربية</button>
-    <button class="lang-btn" type="button" data-lang="nl-NL" aria-pressed="false">Nederlands</button>
+  <div class="controls">
+    <div class="lang-toggle" role="group" aria-label="اللغة / Taal">
+      <button class="lang-btn active" type="button" data-lang="ar-SA" aria-pressed="true">عربي</button>
+      <button class="lang-btn" type="button" data-lang="nl-NL" aria-pressed="false">Nederlands</button>
+    </div>
+    <button class="voice-btn" id="voiceBtn" type="button">🎙️ دردشة صوتية</button>
   </div>
-  <button class="voice-btn" id="voiceBtn" type="button">🎙️ دردشة صوتية</button>
 
   <form class="composer" id="composer">
     <input id="input" type="text" placeholder="اكتب رسالتك إلى mkk Ai…" autocomplete="off" />
     <button id="sendBtn" type="submit">إرسال</button>
   </form>
-  <p class="hint" id="hintText">دردشة ذكاء اصطناعي — اكتب سؤالك، أو اضغط «دردشة صوتية» للتحدث.</p>
+  <p class="hint" id="hintText">اكتب سؤالك، أو اضغط «دردشة صوتية» وتحدث كأنك تتكلم مع شخص.</p>
 </div>
 
 <!-- الموافقة قبل الدردشة الصوتية -->
 <div class="overlay" id="consentOverlay" role="dialog" aria-modal="true" aria-labelledby="consentTitle">
   <div class="card">
-    <h2 id="consentTitle">دردشة صوتية مع mkk Ai</h2>
+    <h2 id="consentTitle">🎙️ دردشة صوتية مع mkk Ai</h2>
     <p id="consentText">بالضغط على «بدء الدردشة الصوتية» أنت توافق على استخدام الميكروفون. كلامك يُحوَّل إلى نص في متصفحك، ويُحفظ نص المحادثة في هذه المحادثة، وتُقرأ الردود بصوت مالك المستنسخ عندما تكون خدمة الصوت مفعّلة على الخادم، وإلا بصوت جهازك.</p>
-    <div class="lang-toggle" role="group" aria-label="لغة الدردشة الصوتية / Taal van de spraakchat">
-      <button class="lang-btn active" type="button" data-lang="ar-SA" aria-pressed="true">العربية</button>
-      <button class="lang-btn" type="button" data-lang="nl-NL" aria-pressed="false">Nederlands</button>
-    </div>
     <div class="row">
       <button class="primary" id="startCallBtn" type="button">بدء الدردشة الصوتية</button>
       <button class="secondary" id="cancelCallBtn" type="button">إلغاء</button>
@@ -90,18 +145,15 @@
   </div>
 </div>
 
-<!-- شاشة الدردشة الصوتية -->
+<!-- وضع الصوت الكامل: الكرة الحية -->
 <div class="overlay" id="callOverlay" role="dialog" aria-modal="true" aria-labelledby="callTitle">
-  <div class="card">
-    <h2 id="callTitle">دردشة صوتية مع mkk Ai</h2>
+  <div class="call-screen">
+    <h2 id="callTitle">mkk Ai</h2>
     <div id="callTimer">00:00</div>
-    <div class="lang-toggle" role="group" aria-label="لغة الدردشة الصوتية / Taal van de spraakchat">
-      <button class="lang-btn active" type="button" data-lang="ar-SA" aria-pressed="true">العربية</button>
-      <button class="lang-btn" type="button" data-lang="nl-NL" aria-pressed="false">Nederlands</button>
-    </div>
-    <p id="callStatus">تحدث الآن…</p>
+    <div class="orb-wrap"><button id="orbBtn" type="button" aria-label="المقاطعة والتحدث"></button></div>
+    <p id="callStatus">أستمع إليك…</p>
     <div id="liveTranscript" aria-live="polite"></div>
-    <div class="row">
+    <div class="call-actions">
       <button class="secondary" id="muteBtn" type="button">كتم الميكروفون</button>
       <button class="danger" id="endCallBtn" type="button">إنهاء الدردشة الصوتية</button>
     </div>
@@ -135,11 +187,11 @@
       var copy = document.createElement('button');
       copy.className = 'copy';
       copy.type = 'button';
-      copy.textContent = 'نسخ';
+      copy.textContent = T('copy');
       copy.onclick = function () {
         if (navigator.clipboard) navigator.clipboard.writeText(text);
-        copy.textContent = 'تم النسخ ✓';
-        setTimeout(function () { copy.textContent = 'نسخ'; }, 1500);
+        copy.textContent = T('copied');
+        setTimeout(function () { copy.textContent = T('copy'); }, 1500);
       };
       div.appendChild(copy);
     }
@@ -164,7 +216,7 @@
   var voiceReady = false;
   function updateVoiceReady() {
     voiceReady = elevenLabsReady && pub.clonedVoiceEnabled !== false;
-    statusEl.textContent = voiceReady ? 'الصوت المستنسخ مفعّل' : 'الدردشة جاهزة — الصوت بصوت الجهاز';
+    statusEl.textContent = voiceReady ? T('statusVoice') : T('statusReady');
   }
 
   // لغة الدردشة الصوتية: الافتراضي من إعدادات لوحة مالك (speechLanguage)،
@@ -173,6 +225,78 @@
   // يدوي، تُكتشف اللغة تلقائياً من كلام الزائر؛ وبعد اختياره يدوياً نحترمه
   // ولا نبدّله من ورائه.
   var voiceLanguage = 'ar-SA';
+  var I18N = {
+    'ar-SA': {
+      tagline: 'ذكاء اصطناعي بصوت مالك الخياط وحضوره',
+      statusChecking: 'جارٍ التحقق…', statusVoice: 'الصوت المستنسخ مفعّل', statusReady: 'الدردشة جاهزة — الصوت بصوت الجهاز', statusChat: 'الدردشة جاهزة',
+      voiceBtn: '🎙️ دردشة صوتية', send: 'إرسال', placeholder: 'اكتب رسالتك إلى mkk Ai…',
+      hint: 'اكتب سؤالك، أو اضغط «دردشة صوتية» وتحدث كأنك تتكلم مع شخص.',
+      welcome: 'أهلاً بك في حضرة mkk Ai، ذكاء صمّمه سيدي مالك الخياط. كيف أخدمك اليوم؟',
+      consentTitle: '🎙️ دردشة صوتية مع mkk Ai',
+      consentText: 'بالضغط على «بدء الدردشة الصوتية» أنت توافق على استخدام الميكروفون. كلامك يُحوَّل إلى نص في متصفحك، ويُحفظ نص المحادثة في هذه المحادثة، وتُقرأ الردود بصوت مالك المستنسخ عندما تكون خدمة الصوت مفعّلة على الخادم، وإلا بصوت جهازك.',
+      start: 'بدء الدردشة الصوتية', cancel: 'إلغاء', mute: 'كتم الميكروفون', unmute: 'إلغاء كتم الميكروفون',
+      end: 'إنهاء الدردشة الصوتية', copy: 'نسخ', copied: 'تم النسخ ✓', thinking: 'يفكر…',
+      listening: 'أستمع إليك…', preparing: 'أفكر في الرد…', speaking: 'أتحدث الآن…', muted: 'الميكروفون مكتوم',
+      noHear: 'تعذّر سماعك. جرّب مجدداً أو تحقق من إذن الميكروفون.', noServer: 'تعذّر الوصول إلى الخادم.',
+      noReply: 'عذراً، تعذّر الحصول على رد الآن. جرّب مجدداً.',
+      noServerChat: 'عذراً، تعذّر الوصول إلى الخادم. تحقق من اتصالك ثم جرّب مجدداً.',
+      unsupported: 'متصفحك لا يدعم التعرّف على الصوت المباشر. يمكنك استخدام الدردشة النصية، أو جرّب متصفح Chrome على الحاسوب أو الهاتف.',
+      holding: 'أنا معك، لحظة واحدة من فضلك.', orbLabel: 'المقاطعة والتحدث'
+    },
+    'nl-NL': {
+      tagline: 'Kunstmatige intelligentie met de stem en aanwezigheid van Malek Al-Khayat',
+      statusChecking: 'Controleren…', statusVoice: 'Gekloonde stem actief', statusReady: 'Chat klaar — stem van je apparaat', statusChat: 'Chat klaar',
+      voiceBtn: '🎙️ Spraakchat', send: 'Verstuur', placeholder: 'Schrijf je bericht aan mkk Ai…',
+      hint: 'Schrijf je vraag, of druk op «Spraakchat» en praat alsof je met een persoon spreekt.',
+      welcome: 'Welkom bij mkk Ai, intelligentie ontworpen door mijn meester Malek Al-Khayat. Hoe kan ik je vandaag helpen?',
+      consentTitle: '🎙️ Spraakchat met mkk Ai',
+      consentText: 'Door op «Spraakchat starten» te drukken ga je akkoord met het gebruik van de microfoon. Je woorden worden in je browser naar tekst omgezet, de tekst van het gesprek wordt in dit gesprek bewaard, en antwoorden worden voorgelezen met de gekloonde stem van Malek wanneer de stemdienst op de server actief is, anders met de stem van je apparaat.',
+      start: 'Spraakchat starten', cancel: 'Annuleren', mute: 'Microfoon dempen', unmute: 'Dempen opheffen',
+      end: 'Spraakchat beëindigen', copy: 'Kopiëren', copied: 'Gekopieerd ✓', thinking: 'Denkt na…',
+      listening: 'Ik luister naar je…', preparing: 'Ik denk na over het antwoord…', speaking: 'Ik spreek nu…', muted: 'Microfoon gedempt',
+      noHear: 'Ik kon je niet horen. Probeer opnieuw of controleer de microfoontoestemming.', noServer: 'De server is niet bereikbaar.',
+      noReply: 'Sorry, ik kon nu geen antwoord krijgen. Probeer het opnieuw.',
+      noServerChat: 'Sorry, de server is niet bereikbaar. Controleer je verbinding en probeer opnieuw.',
+      unsupported: 'Je browser ondersteunt geen directe spraakherkenning. Gebruik de tekstchat, of probeer Chrome op computer of telefoon.',
+      holding: 'Een momentje alstublieft.', orbLabel: 'Onderbreken en spreken'
+    }
+  };
+  var callStateKey = 'listening';
+  function T(key) { return I18N[voiceLanguage][key]; }
+  function setCallStatus(key) {
+    callStateKey = key;
+    var el = document.getElementById('callStatus');
+    if (el) el.textContent = T(key);
+    var orb = document.getElementById('orbBtn');
+    if (orb) {
+      orb.classList.toggle('listening', key === 'listening');
+      orb.classList.toggle('thinking', key === 'preparing');
+      orb.classList.toggle('speaking', key === 'speaking');
+    }
+  }
+  function applyLanguage() {
+    var nl = voiceLanguage === 'nl-NL';
+    document.documentElement.lang = nl ? 'nl' : 'ar';
+    document.documentElement.dir = nl ? 'ltr' : 'rtl';
+    document.getElementById('tagline').textContent = T('tagline');
+    document.getElementById('voiceBtn').textContent = T('voiceBtn');
+    document.getElementById('sendBtn').textContent = T('send');
+    input.placeholder = T('placeholder');
+    document.getElementById('hintText').textContent = T('hint');
+    document.getElementById('consentTitle').textContent = T('consentTitle');
+    document.getElementById('consentText').textContent = T('consentText');
+    document.getElementById('startCallBtn').textContent = T('start');
+    document.getElementById('cancelCallBtn').textContent = T('cancel');
+    document.getElementById('endCallBtn').textContent = T('end');
+    document.getElementById('muteBtn').textContent = (typeof muted !== 'undefined' && muted) ? T('unmute') : T('mute');
+    document.getElementById('orbBtn').setAttribute('aria-label', T('orbLabel'));
+    if (typeof welcomeBubble !== 'undefined' && welcomeBubble && history.length === 0) {
+      welcomeBubble.querySelector('span').textContent = T('welcome');
+    }
+    setCallStatus(callStateKey);
+    updateVoiceReady();
+  }
+
   var languageManuallyChosen = false;
   function normalizeVoiceLanguage(lang) {
     return (typeof lang === 'string' && lang.toLowerCase().indexOf('nl') === 0) ? 'nl-NL' : 'ar-SA';
@@ -186,6 +310,7 @@
       buttons[i].classList.toggle('active', isActive);
       buttons[i].setAttribute('aria-pressed', isActive ? 'true' : 'false');
     }
+    applyLanguage();
     // طبّق فوراً على التعرّف الصوتي، حتى أثناء الدردشة: إن كان يستمع الآن
     // نوقفه فيعيد onend تشغيله باللغة الجديدة، وإلا تُستعمل عند الاستماع التالي.
     if (typeof recognition !== 'undefined' && recognition) {
@@ -222,7 +347,7 @@
   fetch('/api/health').then(function (r) { return r.json(); }).then(function (h) {
     elevenLabsReady = !!h.elevenLabsConfigured;
     updateVoiceReady();
-  }).catch(function () { statusEl.textContent = 'الدردشة جاهزة'; });
+  }).catch(function () { statusEl.textContent = T('statusChat'); });
 
   addMessage('assistant', pub.welcomeMessage);
   var welcomeBubble = messagesEl.lastChild;
@@ -234,15 +359,9 @@
       document.getElementById('assistantName').textContent = d.assistantName;
       document.title = d.assistantName + ' — دردشة ذكاء اصطناعي';
     }
-    if (d.welcomeMessage && welcomeBubble && history.length === 0) {
-      welcomeBubble.querySelector('span').textContent = d.welcomeMessage;
-    }
-    if (d.hintText) document.getElementById('hintText').textContent = d.hintText;
-    if (d.voiceButtonLabel) document.getElementById('voiceBtn').textContent = d.voiceButtonLabel;
-    if (d.inputPlaceholder) input.placeholder = d.inputPlaceholder;
-    if (d.consentText) document.getElementById('consentText').textContent = d.consentText;
+    applyLanguage();
     // لغة الصوت الافتراضية من لوحة مالك، ما لم يكن الزائر اختار بنفسه أصلاً.
-    if (!languageManuallyChosen) setVoiceLanguage(pub.speechLanguage, false);
+    // اللغة الافتراضية عربية دائماً كما طلب مالك، والزائر يبدّلها مرة واحدة.
     updateVoiceReady();
   }).catch(function () { /* تبقى القيم الافتراضية */ });
 
@@ -260,14 +379,13 @@
   function sendMessage(text) {
     var message = (text || input.value || '').trim();
     if (!message) return;
-    autoDetectVoiceLanguage(message);
     input.value = '';
     addMessage('user', message);
     history.push({ role: 'user', content: message });
     sendBtn.disabled = true;
     var thinking = document.createElement('div');
     thinking.className = 'msg assistant';
-    thinking.textContent = 'يكتب…';
+    thinking.textContent = T('thinking');
     messagesEl.appendChild(thinking);
     messagesEl.scrollTop = messagesEl.scrollHeight;
     fetch('/api/chat', {
@@ -284,13 +402,13 @@
         return;
       }
       thinking.remove();
-      var reply = (d && d.reply) ? d.reply : 'عذراً، تعذّر الحصول على رد الآن. جرّب مجدداً.';
+      var reply = (d && d.reply) ? d.reply : T('noReply');
       addMessage('assistant', reply);
       history.push({ role: 'assistant', content: reply });
       if (d && d.saved === false) saveVisit([{ role: 'user', content: message }, { role: 'assistant', content: reply }]);
     }).catch(function () {
       thinking.remove();
-      addMessage('assistant', 'عذراً، تعذّر الوصول إلى الخادم. تحقق من اتصالك ثم جرّب مجدداً.');
+      addMessage('assistant', T('noServerChat'));
     }).finally(function () { sendBtn.disabled = false; input.focus(); });
   }
 
@@ -330,6 +448,7 @@
     // أوقف الاستماع فوراً قبل نطق الرد، حتى لا يسمع الميكروفون صوت المساعد
     // ويعيد إرساله كأنه كلام المستخدم (سبب تكرار الصوت والرد).
     speaking = true;
+    setCallStatus('speaking');
     if (recognition) { try { recognition.stop(); } catch (e) {} listening = false; }
     if (voiceReady) {
       fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: text }) })
@@ -364,7 +483,7 @@
 
   function startListening() {
     if (!callActive || muted || !recognition || speaking || processingVoice || listening) return;
-    callStatusEl.textContent = 'تحدث الآن…';
+    setCallStatus('listening');
     try { recognition.start(); listening = true; } catch (e) {}
   }
 
@@ -372,7 +491,7 @@
     consentOverlay.classList.remove('open');
     var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) {
-      alert('متصفحك لا يدعم التعرّف على الصوت المباشر. يمكنك استخدام الدردشة النصية، أو جرّب متصفح Chrome على الحاسوب أو الهاتف.');
+      alert(T('unsupported'));
       return;
     }
     recognition = new SR();
@@ -394,12 +513,11 @@
         listening = false;
         try { recognition.stop(); } catch (err) {}
         var said = finalText.trim();
-        autoDetectVoiceLanguage(said);
         // كلامك يظهر مرة واحدة فقط: في نص المحادثة العام، وليس في مربع
         // النسخ المباشر أثناء الدردشة الصوتية. مربع الدردشة الصوتية يعرض رد المساعد فقط.
         addMessage('user', said);
         history.push({ role: 'user', content: said });
-        callStatusEl.textContent = 'جارٍ تجهيز الرد…';
+        setCallStatus('preparing');
         fetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -411,7 +529,7 @@
             // قادراً على الكلام حتى يصل رد مالك صوتاً أو كتابةً فيُنطق.
             processingVoice = false;
             speaking = false;
-            callStatusEl.textContent = 'المساعد يستمع…';
+            setCallStatus('listening');
             startListening();
             return;
           }
@@ -420,18 +538,18 @@
           history.push({ role: 'assistant', content: reply });
           if (d && d.conversationId) conversationId = d.conversationId;
           transcriptEl.textContent = reply;
-          callStatusEl.textContent = 'المساعد يتحدث…';
+          setCallStatus('speaking');
           processingVoice = false;
           speak(reply);
         }).catch(function () {
           processingVoice = false;
           speaking = false;
-          callStatusEl.textContent = 'تعذّر الوصول إلى الخادم.';
+          setCallStatus('noServer');
           startListening();
         });
       }
     };
-    recognition.onerror = function () { listening = false; callStatusEl.textContent = 'تعذّر سماعك. جرّب مجدداً أو تحقق من إذن الميكروفون.'; };
+    recognition.onerror = function () { listening = false; setCallStatus('noHear'); };
     recognition.onend = function () {
       listening = false;
       if (!speaking && !processingVoice && callOverlay.classList.contains('open') && !muted) startListening();
@@ -451,9 +569,17 @@
     startListening();
   });
 
+  document.getElementById('orbBtn').addEventListener('click', function () {
+    if (!callActive) return;
+    if (currentAudio) { try { currentAudio.pause(); } catch (e) {} currentAudio = null; }
+    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    speaking = false;
+    if (!muted) startListening();
+  });
+
   document.getElementById('muteBtn').addEventListener('click', function () {
     muted = !muted;
-    this.textContent = muted ? 'إلغاء كتم الميكروفون' : 'كتم الميكروفون';
+    this.textContent = muted ? T('unmute') : T('mute'); if (muted) setCallStatus('muted');
     if (muted && recognition) { try { recognition.stop(); } catch (e) {} }
     else if (!muted) startListening();
   });
@@ -491,9 +617,7 @@
       if (!pendingThinking) return;
       pendingThinking.remove();
       pendingThinking = null;
-      var holding = /[\u0600-\u06FF]/.test(userMessage || '')
-        ? 'أنا معك، لحظة واحدة من فضلك.'
-        : 'Een momentje alstublieft.';
+      var holding = T('holding');
       addMessage('assistant', holding);
       history.push({ role: 'assistant', content: holding });
     }, 60000);
@@ -524,7 +648,7 @@
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
     if (recognition) { try { recognition.stop(); } catch (e) {} listening = false; }
     speaking = true;
-    if (callActive) callStatusEl.textContent = 'المساعد يتحدث…';
+    if (callActive) setCallStatus('speaking');
     // تظهر كتابةً كأي رد عادي من المساعد (نص صوت مالك بعد تحويله تلقائياً
     // على الخادم)، بنفس الفقاعة وزر النسخ، دون فقاعة صوت أو زر تشغيل أو
     // أي إشارة إلى تدخّل مالك. الصوت نفسه يُشغَّل مرة واحدة فقط الآن ثم

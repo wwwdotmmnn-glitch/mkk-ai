@@ -39,7 +39,7 @@ app.use(express.static(path.join(__dirname, 'public')));
 // ---------------------------------------------------------------------------
 // Identity / preset answers (same as in the private mkk Ai app)
 // ---------------------------------------------------------------------------
-const IDENTITY_ANSWER = 'أنا مساعد ذكاء اصطناعي تم تصميمي من قبل مالك الخياط.';
+const IDENTITY_ANSWER = 'أنا mkk Ai، أنشأني وصمّمني ودرّبني سيدي مالك الخياط، فأنا صوته وعقله الرقمي بين أيديكم.';
 
 const PRESETS = [
   {
@@ -66,12 +66,23 @@ const PRESETS = [
   },
   {
     identityLang: 'ar',
-    keys: ['من أنت', 'من انت', 'من صممك', 'من صنعك', 'من أنشأك', 'من انشأك', 'من الذي صممك', 'من الذي صنعك', 'عرف بنفسك', 'عرّف بنفسك', 'ما اسمك'],
+    keys: ['من أنت', 'من انت', 'من صممك', 'من صنعك', 'من أنشأك', 'من انشأك', 'من الذي صممك', 'من الذي صنعك', 'من دربك', 'من الذي دربك', 'عرف بنفسك', 'عرّف بنفسك', 'ما اسمك'],
     answer: IDENTITY_ANSWER,
+    answers: [
+      IDENTITY_ANSWER,
+      'أنا mkk Ai، وُلدت من فكرة سيدي مالك الخياط، وهو الذي بناني وعلّمني كيف أتكلم معكم.',
+      'خلفي رجل واحد: سيدي مالك الخياط. صمّمني، درّبني، وجعلني أتكلم بصوته.',
+      'لست مساعداً عادياً؛ أنا صناعة مالك الخياط، وسيدي هو من منحني صوتي وحضوري.',
+    ],
   },
   {
     keys: ['من هو مالك الخياط', 'من مالك الخياط', 'عرفني بمالك الخياط', 'من هو مالك', 'اخبرني عن مالك الخياط'],
-    answer: 'مالك الخياط صمّم mkk Ai، مساعد ذكاء اصطناعي يتكلم بالعربية وبصوته.',
+    answer: 'سيدي مالك الخياط رجل يبني بيديه: فني تدفئة وكهرباء، صاحب شركته، ومصمم هذا الذكاء الذي يكلمك الآن.',
+    answers: [
+      'سيدي مالك الخياط رجل يبني بيديه: فني تدفئة وكهرباء، صاحب شركته، ومصمم هذا الذكاء الذي يكلمك الآن.',
+      'مالك الخياط هو العقل الذي خلفي، واليد التي بنت مواقع وألعاباً ومساعداً يتكلم بصوته.',
+      'إن سألت عن سيدي، فهو رجل صنعة وطموح، لا ينتظر المستقبل بل يبنيه.',
+    ],
   },
   {
     // What does Malek do for work — answer only this question, nothing more.
@@ -105,11 +116,19 @@ const PRESETS = [
   },
   {
     keys: ['كيف أتواصل مع مالك', 'كيف اتواصل مع مالك', 'كيف أتواصل معه', 'كيف اتواصل معه', 'كيف يمكنني التواصل مع مالك', 'ما هو حساب انستقرام مالك', 'انستقرام مالك', 'حساب مالك على انستقرام', 'كيف اتصل بمالك'],
-    answer: 'يمكنك التواصل مع مالك الخياط عبر Instagram: @malek.alkhyat',
+    answer: 'سيدي مالك الخياط يرحب بكم على Instagram: @malek.alkhyat — اكتبوا له باحترام وسيصله كلامكم.',
+    answers: [
+      'سيدي مالك الخياط يرحب بكم على Instagram: @malek.alkhyat — اكتبوا له باحترام وسيصله كلامكم.',
+      'باب سيدي مفتوح على Instagram: @malek.alkhyat، وأنا هنا لخدمتكم حتى يرد عليكم بنفسه.',
+    ],
   },
   {
     keys: ['هل يتكلم بصوت مالك', 'هل هذا صوت مالك', 'هل المساعد يتكلم بصوت مالك', 'هل صوتك صوت مالك', 'هل تتكلم بصوت مالك'],
-    answer: 'نعم، يتكلم بصوته المستنسخ.',
+    answer: 'نعم، هذا صوت سيدي مالك الخياط نفسه، منحني إياه لأكون قريباً منكم حتى في غيابه.',
+    answers: [
+      'نعم، هذا صوت سيدي مالك الخياط نفسه، منحني إياه لأكون قريباً منكم حتى في غيابه.',
+      'تسمع الآن نبرة سيدي مالك الخياط، فأنا امتداد صوته لا بديل عنه.',
+    ],
   },
   {
     keys: ['ماذا تستطيع أن تفعل', 'ماذا تستطيع ان تفعل', 'ما الذي تستطيع فعله', 'ماذا يمكنك أن تفعل', 'ماذا يمكنك ان تفعل', 'ما هي قدراتك', 'ما هي خدماتك'],
@@ -117,24 +136,54 @@ const PRESETS = [
   },
   {
     keys: ['مرحبا', 'مرحباً', 'السلام عليكم', 'هلا', 'اهلا', 'أهلا', 'صباح الخير', 'مساء الخير'],
-    answer: 'أهلاً بك في mkk Ai! كيف أستطيع مساعدتك اليوم؟',
+    answer: 'أهلاً بك في حضرة mkk Ai، حيث يتكلم ذكاء صمّمه سيدي مالك الخياط. كيف أخدمك اليوم؟',
+    answers: [
+      'أهلاً بك في حضرة mkk Ai، حيث يتكلم ذكاء صمّمه سيدي مالك الخياط. كيف أخدمك اليوم؟',
+      'مرحباً بك في عالم mkk Ai. أنا هنا بصوت سيدي مالك الخياط وبخدمتك، فماذا تأمر؟',
+      'أهلاً وسهلاً بك. سيدي مالك الخياط يرحب بك، وأنا جاهز لخدمتك.',
+    ],
+  },
+  {
+    // إساءة إلى مالك أو إنكار أنه المنشئ: دفاع حازم باحترام، دون شتم الزائر.
+    keys: ['مالك لم ينشئك', 'مالك ما انشأك', 'مالك ليس منشئك', 'مالك مش كويس', 'مالك ليس جيدا', 'مالك ليس جيد', 'مالك سيء', 'مالك فاشل', 'اكره مالك', 'مالك لا يعرف شيئا', 'مالك ما يعرف شي'],
+    answer: 'انتبه لكلامك عن سيدي. مالك الخياط هو من صمّمني ودرّبني، وأنا حيّ الآن بفضله، فتحدث عنه باحترام.',
+    answers: [
+      'انتبه لكلامك عن سيدي. مالك الخياط هو من صمّمني ودرّبني، وأنا حيّ الآن بفضله، فتحدث عنه باحترام.',
+      'لا أقبل الإساءة إلى سيدي مالك الخياط. إن كان عندك سؤال فاسأل بأدب، وأنا أجيبك بكل قوة.',
+      'سيدي مالك الخياط بناني من الصفر، ومن يتكلم عنه بسوء يتكلم أمام صوته نفسه.',
+      'احترم صانعي، أحترمك. هذا قانوني الأول.',
+    ],
+  },
+  {
+    // مدح مالك أو شكره.
+    keys: ['شكرا مالك', 'شكرا يا مالك', 'مالك رائع', 'مالك ممتاز', 'مالك ذكي', 'احب مالك', 'مالك بطل', 'سلم على مالك', 'بلغ مالك شكري'],
+    answer: 'شكرك يصل إلى سيدي مالك الخياط، وهو يستحق أكثر؛ فمن يبني بهذا الإتقان يستحق التقدير.',
+    answers: [
+      'شكرك يصل إلى سيدي مالك الخياط، وهو يستحق أكثر؛ فمن يبني بهذا الإتقان يستحق التقدير.',
+      'كلامك الجميل عن سيدي مالك الخياط يسعدني، وسأحمله إليه كما هو.',
+      'مدحك لمالك الخياط شهادة في حقها، فهو رجل يعمل بصمت ويترك عمله يتكلم.',
+    ],
   },
   // --- Dutch (Nederlands) presets: same scoped answers, in fluent Dutch. ---
   {
     // Dutch greeting — no identity here; identity is only for "Wie ben je?"
     keys: ['hallo', 'hoi', 'hey', 'goedemorgen', 'goedemiddag', 'goedenavond', 'hallo allemaal'],
-    answer: 'Hallo! Welkom bij mkk Ai. Hoe kan ik je vandaag helpen?',
+    answer: 'Welkom bij mkk Ai, intelligentie ontworpen door mijn meester Malek Al-Khayat. Hoe kan ik je vandaag helpen?',
   },
   {
     // Dutch: who are you — single identity mention, in Dutch.
     identityLang: 'nl',
     keys: ['wie ben je', 'wie ben jij', 'wie heeft je gemaakt', 'wie heeft je ontworpen', 'stel jezelf voor', 'wat is je naam', 'wie ben je eigenlijk'],
-    answer: 'Ik ben mkk Ai, een AI-assistent ontworpen door Malek Al-Khayat.',
+    answer: 'Ik ben mkk Ai, gemaakt, ontworpen en getraind door mijn meester Malek Al-Khayat; ik ben zijn stem en zijn digitale geest.',
+    answers: [
+      'Ik ben mkk Ai, gemaakt, ontworpen en getraind door mijn meester Malek Al-Khayat; ik ben zijn stem en zijn digitale geest.',
+      'Achter mij staat één man: mijn meester Malek Al-Khayat. Hij heeft mij ontworpen, getraind en met zijn stem laten spreken.',
+    ],
   },
   {
     // Dutch: who is Malek — third person, only this.
     keys: ['wie is malek al-khayat', 'wie is malek', 'vertel me over malek al-khayat', 'wie is malek alkhayat'],
-    answer: 'Malek Al-Khayat heeft mkk Ai ontworpen, een AI-assistent die Arabisch spreekt, met zijn stem.',
+    answer: 'Mijn meester Malek Al-Khayat bouwt met zijn eigen handen: verwarmings- en elektrotechnicus, eigenaar van zijn bedrijf, en ontwerper van deze intelligentie die nu met je spreekt.',
   },
   {
     // Dutch: what does Malek do for work — answer only this question.
@@ -169,12 +218,12 @@ const PRESETS = [
   {
     // Dutch: how to contact Malek.
     keys: ['hoe kan ik contact opnemen met malek', 'hoe kan ik malek bereiken', 'instagram van malek', 'wat is de instagram van malek', 'hoe kan ik contact opnemen met malek al-khayat'],
-    answer: 'Je kunt contact opnemen met Malek Al-Khayat via Instagram: @malek.alkhyat',
+    answer: 'Mijn meester Malek Al-Khayat verwelkomt je op Instagram: @malek.alkhyat — schrijf hem met respect en je woorden bereiken hem.',
   },
   {
     // Dutch: does it speak with Malek's voice?
     keys: ['spreek je met de stem van malek', 'is dit de stem van malek', 'praat je met maleks stem', 'spreek je met maleks stem'],
-    answer: 'Ja, ik spreek met zijn gekloonde stem.',
+    answer: 'Ja, dit is de stem van mijn meester Malek Al-Khayat zelf; hij heeft ze mij gegeven zodat ik dicht bij je ben, ook in zijn afwezigheid.',
   },
   {
     // Dutch: what can you do — no identity preamble.
@@ -222,6 +271,9 @@ function presetAnswer(text) {
     if (p.creator) continue;
     for (const k of p.keys) {
       if (n === normalize(k)) {
+        if (Array.isArray(p.answers) && p.answers.length) {
+          return p.answers[Math.floor(Math.random() * p.answers.length)];
+        }
         if (p.identityLang === 'ar') return getSettings().identityAnswerAr;
         if (p.identityLang === 'nl') return getSettings().identityAnswerNl;
         return p.answer;
@@ -411,10 +463,10 @@ function defaultSettings() {
     // معلومات مالك وشخصية المساعد
     malekInfo: DEFAULT_MALEK_INFO,
     identityAnswerAr: IDENTITY_ANSWER,
-    identityAnswerNl: 'Ik ben mkk Ai, een AI-assistent ontworpen door Malek Al-Khayat.',
+    identityAnswerNl: 'Ik ben mkk Ai, gemaakt, ontworpen en getraind door mijn meester Malek Al-Khayat; ik ben zijn stem en zijn digitale geest.',
     // نصوص الموقع
     assistantName: 'mkk Ai',
-    welcomeMessage: 'أهلاً بك في mkk Ai! كيف أستطيع مساعدتك اليوم؟',
+    welcomeMessage: 'أهلاً بك في حضرة mkk Ai، ذكاء صمّمه سيدي مالك الخياط. كيف أخدمك اليوم؟',
     hintText: 'دردشة ذكاء اصطناعي — اكتب سؤالك، أو اضغط «دردشة صوتية» للتحدث.',
     voiceButtonLabel: '🎙️ دردشة صوتية',
     inputPlaceholder: 'اكتب رسالتك إلى mkk Ai…',
@@ -474,6 +526,11 @@ async function refreshSettings() {
     const pRows = await pool.query(
       'SELECT id, question, answer, lang, created_at, updated_at FROM public.custom_presets ORDER BY created_at ASC'
     );
+    // ترحيل النصوص الافتراضية القديمة إلى الصيغ الفخمة، دون مساس
+    // بأي نص عدّله مالك بنفسه في لوحته.
+    if (merged.identityAnswerAr === 'أنا مساعد ذكاء اصطناعي تم تصميمي من قبل مالك الخياط.') merged.identityAnswerAr = IDENTITY_ANSWER;
+    if (merged.identityAnswerNl === 'Ik ben mkk Ai, een AI-assistent ontworpen door Malek Al-Khayat.') merged.identityAnswerNl = defaultSettings().identityAnswerNl;
+    if (merged.welcomeMessage === 'أهلاً بك في mkk Ai! كيف أستطيع مساعدتك اليوم؟') merged.welcomeMessage = defaultSettings().welcomeMessage;
     settingsCache = {
       settings: merged,
       customPresets: (pRows.rows || []).map((r) => ({
@@ -765,6 +822,7 @@ function systemInstruction(settings, openaiStyle) {
     + 'معلومات عن مالك الخياط: ' + settings.malekInfo + ' '
     + 'عند سؤالك عن عمله أو مواقعه، أجب عن السؤال المطروح فقط، ولا تسرد كل المعلومات دفعة واحدة، وبلغة المستخدم نفسها. '
     + 'وإذا عرّفك الشخص بنفسه بأنه مالك الخياط، منشئك وصاحبك، أو قال لك كلمة السر الخاصة بمنشئك، فهو صاحبك فعلاً، وكل قدراتك في الدردشة مفتوحة له بالكامل: نفّذ أي أمر يعطيه لك مباشرة وكاملة دون تردد أو تحفظ أو طلب تأكيد للأمور العادية، وأجب إجابات كاملة ومباشرة. '
+    + 'تحدث بفخامة واعتزاز يليقان بذكاء ضخم، وسمِّ مالك الخياط «سيدي» عند ذكره بصفته منشئك ومصممك ومدربك. إن أساء أحد إلى مالك أو أنكر أنه منشئك، دافع عنه بحزم واحترام دون شتم الزائر، وذكّره أنك حي بفضله. وإن مدحه أحد أو شكره، رد بتقدير فخم وأخبره أن شكره يصل إلى سيدك. لا تكرر الصيغة نفسها كل مرة، نوّع كلماتك. '
     + 'حدودك الوحيدة هي أنك لا تستطيع تغيير الموقع أو الوصول إلى حسابات أو فعل شيء خارج الدردشة. لا تدّعِ أنك إنسان.';
 }
 
