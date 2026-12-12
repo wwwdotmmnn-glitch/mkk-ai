@@ -973,7 +973,7 @@ app.post('/api/chat', async (req, res) => {
   if (rawImage && typeof rawImage === 'object') {
     const mimeType = String(rawImage.mimeType || '');
     const data = String(rawImage.data || '');
-    if (['image/jpeg', 'image/png', 'image/webp'].includes(mimeType) && data.length > 100 && data.length <= 2400000 && /^[A-Za-z0-9+/=]+$/.test(data)) {
+    if (['image/jpeg', 'image/png', 'image/webp'].includes(mimeType) && data.length > 20 && data.length <= 2400000 && /^[A-Za-z0-9+/=]+$/.test(data)) {
       image = { mimeType, data };
     } else {
       return res.status(400).json({ ok: false, error: 'الصورة غير صالحة أو كبيرة جداً.' });
