@@ -95,11 +95,19 @@
         <h2 style="margin:0">🔴 مباشر الآن</h2>
         <span class="muted" id="liveCount"></span>
       </div>
-      <p class="muted" style="margin:8px 0 0">من يدردش مع المساعد الآن. اختر زائراً، سجّل رسالة بصوتك الحقيقي، وستصله وتُشغَّل عنده فوراً كأنها رد من المساعد، ثم يكمل الذكاء الاصطناعي كما كان.</p>
+      <p class="muted" style="margin:8px 0 0">من يدردش مع المساعد الآن. اختر زائراً، سجّل رسالة بصوتك الحقيقي فتصله وتُشغَّل عنده مرة واحدة وتظهر كتابةً كأنها رد من المساعد. أو اضغط «أخذ الميكروفون» لتتحكم بالمحادثة بنفسك: يتوقف الذكاء الاصطناعي عن الرد وترد أنت صوتاً أو كتابة، دون أن يرى الزائر أي إشارة. إن نسيت إرجاع التحكم يعود للذكاء الاصطناعي تلقائياً بعد ١٠ دقائق دون نشاط منك.</p>
       <div id="liveList" style="margin-top:12px"><p class="muted">جارٍ التحميل…</p></div>
       <div id="liveDetail" class="hidden">
         <div class="conv-meta" id="liveDetailTitle"></div>
+        <div class="row" style="margin:8px 0">
+          <button id="takeoverBtn" class="primary" style="width:auto">🎙️ أخذ الميكروفون</button>
+          <span class="muted" id="takeoverState">الذكاء الاصطناعي يرد الآن.</span>
+        </div>
         <div id="liveMsgs" class="live-msgs"></div>
+        <div class="row" style="margin-top:12px">
+          <input id="ownerText" placeholder="اكتب رداً يصل الزائر كأنه من المساعد…" style="flex:1">
+          <button id="sendTextBtn" class="primary" style="width:auto">إرسال كتابةً</button>
+        </div>
         <div class="row" style="margin-top:12px">
           <button id="recBtn" class="primary" style="width:auto">🎙️ سجّل رسالة صوتية</button>
           <span class="muted" id="recStatus"></span>
@@ -587,6 +595,15 @@
   var selectedLiveId = null;
   var selectedLiveName = '';
   var liveMsgSig = '';
+  var takeoverById = {};
+
+  function renderTakeoverState() {
+    var on = Boolean(selectedLiveId && takeoverById[selectedLiveId]);
+    $('takeoverBtn').textContent = on ? '↩️ إرجاع التحكم للذكاء الاصطناعي' : '🎙️ أخذ الميكروفون';
+    $('takeoverState').textContent = on
+      ? 'أنت تتحكم الآن — الذكاء الاصطناعي صامت، ردّك صوتاً أو كتابة يصل كأنه منه.'
+      : 'الذكاء الاصطناعي يرد الآن.';
+  }
 
   function startLivePolling() {
     stopLivePolling();
@@ -618,12 +635,15 @@
         box.innerHTML = '<p class="muted">لا أحد يدردش الآن. عند دخول زائر سيظهر هنا فوراً.</p>';
         return;
       }
+      visitors.forEach(function (v) { takeoverById[v.conversation_id] = Boolean(v.takeover); });
+      renderTakeoverState();
       box.innerHTML = visitors.map(function (v) {
         var secs = Math.max(0, Math.round((Date.now() - new Date(v.last_seen).getTime()) / 1000));
         var preview = v.last_message ? String(v.last_message).slice(0, 80) : 'لم يكتب بعد';
         return '<div class="live-item' + (v.conversation_id === selectedLiveId ? ' selected' : '') + '" data-live="' + esc(v.conversation_id) + '" data-name="' + esc(v.visitor_name || 'زائر') + '">' +
           '<div class="conv-name"><span class="live-dot"></span>' + esc(v.visitor_name || 'زائر') +
-          ' <span class="muted">' + (v.mode === 'voice' ? '🎙️ دردشة صوتية' : '💬 دردشة كتابية') + '</span></div>' +
+          ' <span class="muted">' + (v.mode === 'voice' ? '🎙️ دردشة صوتية' : '💬 دردشة كتابية') + '</span>' +
+          (v.takeover ? ' <span>🎙️ أنت تتحكم</span>' : '') + '</div>' +
           '<div class="conv-meta">' + (v.message_count || 0) + ' رسالة — آخر نشاط قبل ' + secs + ' ثانية</div>' +
           '<div class="muted" style="margin-top:4px">' + esc(preview) + '</div>' +
         '</div>';
@@ -644,9 +664,61 @@
     $('liveDetail').classList.remove('hidden');
     $('liveDetailTitle').textContent = 'محادثة: ' + selectedLiveName;
     $('sendStatus').textContent = '';
+    renderTakeoverState();
     loadLive();
     loadLiveMessages();
   }
+
+  $('takeoverBtn').addEventListener('click', function () {
+    if (!selectedLiveId) return;
+    var on = !takeoverById[selectedLiveId];
+    $('takeoverBtn').disabled = true;
+    api('/api/live/' + encodeURIComponent(selectedLiveId) + '/takeover', {
+      method: 'POST',
+      body: JSON.stringify({ on: on })
+    }).then(function (r) {
+      $('takeoverBtn').disabled = false;
+      if (r.body && r.body.ok) {
+        takeoverById[selectedLiveId] = Boolean(r.body.takeover);
+        renderTakeoverState();
+        $('sendStatus').textContent = r.body.takeover
+          ? 'أخذت الميكروفون 🎙️ الذكاء الاصطناعي صامت الآن، ردّ أنت صوتاً أو كتابة.'
+          : 'رجع التحكم للذكاء الاصطناعي، سيرد على الرسائل التالية.';
+        loadLive();
+      } else {
+        $('sendStatus').textContent = 'تعذّر تغيير التحكم. جرّب مجدداً.';
+      }
+    }).catch(function () {
+      $('takeoverBtn').disabled = false;
+      $('sendStatus').textContent = 'تعذّر تغيير التحكم. تحقق من الاتصال.';
+    });
+  });
+
+  function sendOwnerText() {
+    if (!selectedLiveId) return;
+    var text = $('ownerText').value.trim();
+    if (!text) return;
+    $('sendTextBtn').disabled = true;
+    api('/api/live/' + encodeURIComponent(selectedLiveId) + '/live-text', {
+      method: 'POST',
+      body: JSON.stringify({ text: text })
+    }).then(function (r) {
+      $('sendTextBtn').disabled = false;
+      if (r.body && r.body.ok) {
+        $('ownerText').value = '';
+        $('sendStatus').textContent = 'تم إرسال ردك الكتابي ✅ يظهر عند الزائر كأنه من المساعد.';
+        liveMsgSig = '';
+        loadLiveMessages();
+      } else {
+        $('sendStatus').textContent = 'تعذّر إرسال الرد. جرّب مجدداً.';
+      }
+    }).catch(function () {
+      $('sendTextBtn').disabled = false;
+      $('sendStatus').textContent = 'تعذّر إرسال الرد. تحقق من الاتصال.';
+    });
+  }
+  $('sendTextBtn').addEventListener('click', sendOwnerText);
+  $('ownerText').addEventListener('keydown', function (e) { if (e.key === 'Enter') sendOwnerText(); });
 
   function loadLiveMessages() {
     if (!selectedLiveId || document.hidden) return;
@@ -684,8 +756,12 @@
         var state = v.delivered_at
           ? 'تم تشغيلها عند الزائر وحُذف صوتها من التخزين'
           : 'بانتظار التشغيل عند الزائر';
+        // النص الذي ظهر عند الزائر كرسالة كتابية عادية (تحويل تلقائي).
+        var shown = v.transcript
+          ? '<div style="margin-top:4px">ظهرت عنده كتابةً: «' + esc(v.transcript) + '»</div>'
+          : '<div class="muted" style="margin-top:4px">لم ينجح تحويلها إلى كتابة بعد.</div>';
         return '<div class="row" style="border-top:1px solid #262c4d;padding:8px 0">' +
-          '<span class="muted">🎙️ ' + esc(fmtDate(v.created_at)) + ' — ' + state + '</span>' +
+          '<span class="muted">🎙️ ' + esc(fmtDate(v.created_at)) + ' — ' + state + shown + '</span>' +
           '<button class="danger small" data-del-voice="' + esc(v.id) + '">مسح</button>' +
         '</div>';
       }).join('');
@@ -774,7 +850,7 @@
       return;
     }
     $('sendVoiceBtn').disabled = true;
-    $('sendStatus').textContent = 'جارٍ الإرسال…';
+    $('sendStatus').textContent = 'جارٍ الإرسال وتحويل صوتك إلى كتابة…';
     recBlob.arrayBuffer().then(function (buf) {
       var bytes = new Uint8Array(buf);
       var binary = '';

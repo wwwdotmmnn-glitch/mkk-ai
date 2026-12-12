@@ -887,6 +887,30 @@ app.post('/api/chat', async (req, res) => {
 
   const history = (req.body && req.body.history) || [];
   const settings = getSettings();
+
+  // «أخذ الميكروفون»: مالك يتحكم بهذه المحادثة بنفسه الآن، فلا يرد
+  // الذكاء الاصطناعي إطلاقاً (لا جاهز ولا توليدي ولا توصيل). رسالة
+  // الزائر تُحفظ فوراً لتظهر عند مالك في لوحته، ويبقى عند الزائر
+  // مؤشر «يكتب…» العادي حتى يصل رد مالك صوتاً أو كتابة.
+  const takeoverCid = (req.body && req.body.conversationId) || null;
+  if (takeoverCid && await isTakeoverActive(takeoverCid)) {
+    try {
+      const pool = getPgPool();
+      await pool.query(
+        'INSERT INTO public.visitor_conversations (id, visitor_name) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING',
+        [takeoverCid, (req.body && req.body.visitorName) ? String(req.body.visitorName).slice(0, 80) : null]
+      );
+      await pool.query(
+        'INSERT INTO public.visitor_messages (conversation_id, role, content) VALUES ($1, $2, $3)',
+        [takeoverCid, 'user', message]
+      );
+    } catch (e) { /* يبقى الصمت من الذكاء الاصطناعي حتى لو تعذّر الحفظ */ }
+    return res.json({
+      ok: true, reply: null, takeover: true, preset: false,
+      conversationId: takeoverCid, saved: true, savedReason: null, forwarded: false,
+    });
+  }
+
   let reply = null;
   let preset = false;
   let forwarded = false;
@@ -1132,6 +1156,19 @@ function ensureLiveTables() {
       await pool.query(`CREATE INDEX IF NOT EXISTS owner_voice_messages_pending_idx
         ON public.owner_voice_messages (conversation_id, created_at)
         WHERE delivered_at IS NULL`);
+      // نص رسالة مالك الصوتية بعد تحويلها تلقائياً إلى كتابة: تظهر عند
+      // الزائر كرسالة كتابية عادية من المساعد، لا كفقاعة صوت قابلة للإعادة.
+      await pool.query(`ALTER TABLE public.owner_voice_messages
+        ADD COLUMN IF NOT EXISTS transcript text`);
+      // «أخذ الميكروفون»: مالك يأخذ التحكم بمحادثة زائر من الذكاء
+      // الاصطناعي ويرد بنفسه صوتاً أو كتابة، دون أي إشارة عند الزائر.
+      // صف واحد لكل محادثة مأخوذة، ويُحرَّر تلقائياً بعد ١٠ دقائق من
+      // آخر نشاط لمالك حتى لا يعلق الزائر إن نسي إرجاع التحكم.
+      await pool.query(`CREATE TABLE IF NOT EXISTS public.conversation_takeover (
+        conversation_id uuid PRIMARY KEY,
+        taken_at timestamptz NOT NULL DEFAULT now(),
+        last_owner_activity timestamptz NOT NULL DEFAULT now()
+      )`);
       // إعدادات التطبيق والردود الجاهزة الخاصة بمالك (قسم «الإعدادات»).
       await pool.query(`CREATE TABLE IF NOT EXISTS public.app_settings (
         key text PRIMARY KEY,
@@ -1168,6 +1205,67 @@ function liveRateLimited(key, maxPerMinute) {
   return false;
 }
 
+// ---- «أخذ الميكروفون» (takeover) ----
+// While active for a conversation the AI does not auto-reply; مالك answers
+// himself (voice or typed text) from his dashboard and the visitor sees
+// only normal assistant replies. Auto-releases after 10 minutes without
+// owner activity (toggle/send), so a forgotten takeover never leaves the
+// visitor stuck. A 3-second in-memory cache keeps the chat fast; the DB
+// row is the source of truth across instances and page reloads.
+const TAKEOVER_IDLE_MS = 10 * 60 * 1000;
+const takeoverCache = new Map(); // conversationId -> { active, checkedAt }
+
+async function isTakeoverActive(conversationId) {
+  if (!process.env.DATABASE_URL || !UUID_RE.test(conversationId || '')) return false;
+  const cached = takeoverCache.get(conversationId);
+  if (cached && Date.now() - cached.checkedAt < 3000) return cached.active;
+  try {
+    await ensureLiveTables();
+    const r = await getPgPool().query(
+      `SELECT 1 FROM public.conversation_takeover
+        WHERE conversation_id = $1 AND last_owner_activity > now() - ($2::int * interval '1 millisecond')`,
+      [conversationId, TAKEOVER_IDLE_MS]
+    );
+    const active = r.rows.length > 0;
+    takeoverCache.set(conversationId, { active, checkedAt: Date.now() });
+    return active;
+  } catch (e) {
+    return false; // fail open: the AI keeps answering rather than silence
+  }
+}
+
+async function setTakeover(conversationId, on) {
+  if (!process.env.DATABASE_URL) return { ok: false, status: 503, error: 'database_not_configured' };
+  try {
+    await ensureLiveTables();
+    if (on) {
+      await getPgPool().query(
+        `INSERT INTO public.conversation_takeover (conversation_id, taken_at, last_owner_activity)
+         VALUES ($1, now(), now())
+         ON CONFLICT (conversation_id) DO UPDATE SET last_owner_activity = now()`,
+        [conversationId]
+      );
+    } else {
+      await getPgPool().query('DELETE FROM public.conversation_takeover WHERE conversation_id = $1', [conversationId]);
+    }
+    takeoverCache.set(conversationId, { active: Boolean(on), checkedAt: Date.now() });
+    return { ok: true, takeover: Boolean(on) };
+  } catch (e) {
+    return { ok: false, status: 502, error: 'pg_error' };
+  }
+}
+
+async function touchTakeover(conversationId) {
+  try {
+    await getPgPool().query(
+      'UPDATE public.conversation_takeover SET last_owner_activity = now() WHERE conversation_id = $1',
+      [conversationId]
+    );
+    const cached = takeoverCache.get(conversationId);
+    if (cached) cached.checkedAt = Date.now();
+  } catch (e) { /* activity refresh is best-effort */ }
+}
+
 async function recordPresence(conversationId, visitorName, mode) {
   if (!process.env.DATABASE_URL) return { ok: true, saved: false, reason: 'database_not_configured' };
   try {
@@ -1196,14 +1294,23 @@ async function listLiveVisitors() {
     await getPgPool().query("DELETE FROM public.visitor_presence WHERE last_seen < now() - interval '1 hour'");
     await getPgPool().query("DELETE FROM public.owner_voice_messages WHERE delivered_at IS NULL AND created_at < now() - interval '1 day'");
     await getPgPool().query("DELETE FROM public.owner_voice_messages WHERE delivered_at IS NOT NULL AND delivered_at < now() - interval '7 days'");
+    await getPgPool().query(
+      "DELETE FROM public.conversation_takeover WHERE last_owner_activity < now() - ($1::int * interval '1 millisecond')",
+      [TAKEOVER_IDLE_MS]
+    );
     const r = await getPgPool().query(
       `SELECT p.conversation_id, p.visitor_name, p.mode, p.last_seen,
+              (t.conversation_id IS NOT NULL) AS takeover,
               (SELECT count(*)::int FROM public.visitor_messages m WHERE m.conversation_id = p.conversation_id) AS message_count,
               (SELECT m.content FROM public.visitor_messages m WHERE m.conversation_id = p.conversation_id ORDER BY m.created_at DESC LIMIT 1) AS last_message
          FROM public.visitor_presence p
+         LEFT JOIN public.conversation_takeover t
+           ON t.conversation_id = p.conversation_id
+          AND t.last_owner_activity > now() - ($1::int * interval '1 millisecond')
         WHERE p.last_seen > now() - interval '30 seconds'
         ORDER BY p.last_seen DESC
-        LIMIT 50`
+        LIMIT 50`,
+      [TAKEOVER_IDLE_MS]
     );
     return { ok: true, visitors: r.rows };
   } catch (e) {
@@ -1226,12 +1333,64 @@ async function listConversationMessages(conversationId) {
   }
 }
 
+// تحويل رسالة مالك الصوتية إلى كتابة عبر Gemini (نفس المفتاح المجاني
+// المستعمل في الردود؛ لا خدمة مدفوعة ولا رصيد ElevenLabs). الزائر يسمع
+// الصوت مرة واحدة عند وصوله ويرى النص كرسالة عادية من المساعد — لا فقاعة
+// صوت ولا زر إعادة تشغيل ولا أي إشارة إلى تدخّل مالك. إن فشل التحويل
+// تعود null ويكمل التسليم بصوت يُشغَّل مرة واحدة وفقاعة نصية محايدة.
+async function transcribeOwnerAudio(mimeType, audioBase64) {
+  const key = process.env.GEMINI_API_KEY;
+  if (!key || !audioBase64) return null;
+  const cleanMime = String(mimeType || '').split(';')[0].trim().toLowerCase();
+  // Gemini يقبل ogg/opus رسمياً؛ webm/opus (تسجيل Chrome) يُجرَّب كما هو
+  // أولاً ثم بصيغة ogg إن رُفض، لأن الترميز الصوتي نفسه opus في الحالتين.
+  const mimeCandidates = cleanMime === 'audio/webm' ? ['audio/webm', 'audio/ogg'] : [cleanMime];
+  const settings = getSettings();
+  const models = [settings.geminiModel, ...GEMINI_MODELS.filter((m) => m !== settings.geminiModel)].slice(0, 2);
+  for (const model of models) {
+    for (const mime of mimeCandidates) {
+      try {
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(20000),
+          body: JSON.stringify({
+            contents: [{
+              role: 'user',
+              parts: [
+                { text: 'فرّغ هذا التسجيل الصوتي حرفياً كما قيل، بنفس اللغة تماماً (عربية باللهجة كما هي، أو هولندية). أخرج نص التفريغ فقط دون أي شرح أو مقدمة أو علامات اقتباس.' },
+                { inline_data: { mime_type: mime, data: audioBase64 } },
+              ],
+            }],
+            generationConfig: { temperature: 0, maxOutputTokens: 1000 },
+          }),
+        });
+        if (!res.ok) {
+          console.log(`Gemini transcribe ${model}/${mime} failed ${res.status}`);
+          continue;
+        }
+        const data = await res.json();
+        const parts = data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts;
+        const text = Array.isArray(parts) ? parts.map((p) => p.text || '').join('').trim() : '';
+        if (text) return text.slice(0, 4000);
+      } catch (e) {
+        console.log(`Gemini transcribe ${model}/${mime} error: ${String(e && e.message ? e.message : e).slice(0, 200)}`);
+      }
+    }
+  }
+  return null;
+}
+
 async function saveOwnerVoiceMessage(conversationId, mimeType, audioBase64) {
   if (!process.env.DATABASE_URL) return { ok: false, status: 503, error: 'database_not_configured' };
   try {
     await ensureLiveTables();
+    // التحويل إلى كتابة قبل الحفظ حتى يصل النص مع الصوت في نفس اللحظة.
+    // فشله لا يمنع الإرسال: تُعاد المحاولة عند التسليم، وإن فشلت أيضاً
+    // تظهر عند الزائر فقاعة نصية محايدة بدل مشغّل صوت.
+    const transcript = await transcribeOwnerAudio(mimeType, audioBase64);
     const pool = getPgPool();
-    // Make sure the conversation row exists so the placeholder message
+    // Make sure the conversation row exists so the history message
     // below can attach to it even if the visitor has not chatted yet.
     await pool.query(
       'INSERT INTO public.visitor_conversations (id, visitor_name) VALUES ($1, NULL) ON CONFLICT (id) DO NOTHING',
@@ -1239,16 +1398,45 @@ async function saveOwnerVoiceMessage(conversationId, mimeType, audioBase64) {
     );
     const id = randomUUID();
     await pool.query(
-      'INSERT INTO public.owner_voice_messages (id, conversation_id, mime_type, audio_base64) VALUES ($1, $2, $3, $4)',
-      [id, conversationId, mimeType, audioBase64]
+      'INSERT INTO public.owner_voice_messages (id, conversation_id, mime_type, audio_base64, transcript) VALUES ($1, $2, $3, $4, $5)',
+      [id, conversationId, mimeType, audioBase64, transcript]
     );
-    // A neutral placeholder in the saved history (visible only in مالك's
-    // dashboard), so he can see where his voice message landed. The
-    // visitor sees no label at all — just a normal assistant voice reply.
+    // In the saved history the intervention reads as a normal assistant
+    // message: the transcript itself (placeholder only if transcription
+    // failed), so مالك's dashboard history stays natural.
     await pool.query(
-      "INSERT INTO public.visitor_messages (conversation_id, role, content) VALUES ($1, 'assistant', '🎙️ رد صوتي')",
+      'INSERT INTO public.visitor_messages (conversation_id, role, content) VALUES ($1, $2, $3)',
+      [conversationId, 'assistant', transcript || '🎙️ رد صوتي']
+    );
+    await touchTakeover(conversationId);
+    return { ok: true, id, transcript: transcript || null };
+  } catch (e) {
+    return { ok: false, status: 502, error: 'pg_error' };
+  }
+}
+
+// رد كتابي يكتبه مالك بنفسه أثناء «أخذ الميكروفون» (أو في أي وقت):
+// يدخل نفس قائمة التسليم، فيظهر عند الزائر كرسالة عادية من المساعد،
+// ويُنطق بصوت المساعد إن كان الزائر في الدردشة الصوتية.
+async function saveOwnerTextMessage(conversationId, text) {
+  if (!process.env.DATABASE_URL) return { ok: false, status: 503, error: 'database_not_configured' };
+  try {
+    await ensureLiveTables();
+    const pool = getPgPool();
+    await pool.query(
+      'INSERT INTO public.visitor_conversations (id, visitor_name) VALUES ($1, NULL) ON CONFLICT (id) DO NOTHING',
       [conversationId]
     );
+    const id = randomUUID();
+    await pool.query(
+      "INSERT INTO public.owner_voice_messages (id, conversation_id, mime_type, audio_base64, transcript) VALUES ($1, $2, 'text/plain', '', $3)",
+      [id, conversationId, text]
+    );
+    await pool.query(
+      'INSERT INTO public.visitor_messages (conversation_id, role, content) VALUES ($1, $2, $3)',
+      [conversationId, 'assistant', text]
+    );
+    await touchTakeover(conversationId);
     return { ok: true, id };
   } catch (e) {
     return { ok: false, status: 502, error: 'pg_error' };
@@ -1264,7 +1452,7 @@ async function claimOwnerVoiceMessages(conversationId) {
     // in storage — only a small delivered-marker row remains.
     const r = await getPgPool().query(
       `WITH pending AS (
-         SELECT id, mime_type, audio_base64, created_at
+         SELECT id, mime_type, audio_base64, transcript, created_at
            FROM public.owner_voice_messages
           WHERE conversation_id = $1 AND delivered_at IS NULL
           ORDER BY created_at ASC LIMIT 5
@@ -1275,13 +1463,43 @@ async function claimOwnerVoiceMessages(conversationId) {
            FROM pending p WHERE o.id = p.id
          RETURNING o.id
        )
-       SELECT p.id, p.mime_type, p.audio_base64, p.created_at
+       SELECT p.id, p.mime_type, p.audio_base64, p.transcript, p.created_at
          FROM pending p JOIN cleared c ON c.id = p.id
         ORDER BY p.created_at ASC`,
       [conversationId]
     );
-    const messages = (r.rows || [])
-      .map((m) => ({ id: m.id, mimeType: m.mime_type, audioBase64: m.audio_base64, createdAt: m.created_at }));
+    const messages = [];
+    for (const m of (r.rows || [])) {
+      // محاولة أخيرة للتحويل إلى كتابة إن فشل وقت الإرسال؛ الصوت ما زال
+      // في الذاكرة هنا رغم مسحه من التخزين في نفس الخطوة أعلاه.
+      let transcript = m.transcript || null;
+      if (!transcript && m.audio_base64) {
+        transcript = await transcribeOwnerAudio(m.mime_type, m.audio_base64);
+        if (transcript) {
+          // حدّث علامة التسليم وسجل المحادثة بالنص بدل العنصر النائب.
+          try {
+            await getPgPool().query(
+              'UPDATE public.owner_voice_messages SET transcript = $2 WHERE id = $1',
+              [m.id, transcript]
+            );
+            await getPgPool().query(
+              `UPDATE public.visitor_messages SET content = $2
+                WHERE id = (SELECT id FROM public.visitor_messages
+                             WHERE conversation_id = $1 AND role = 'assistant' AND content = '🎙️ رد صوتي'
+                             ORDER BY created_at DESC LIMIT 1)`,
+              [conversationId, transcript]
+            );
+          } catch (e) { /* النص يصل الزائر على أي حال */ }
+        }
+      }
+      messages.push({
+        id: m.id,
+        mimeType: m.mime_type,
+        audioBase64: m.audio_base64,
+        transcript: transcript || null,
+        createdAt: m.created_at,
+      });
+    }
     return { ok: true, messages };
   } catch (e) {
     return { ok: true, messages: [] };
@@ -1293,11 +1511,11 @@ async function listSentVoiceMessages(conversationId) {
   try {
     await ensureLiveTables();
     const r = await getPgPool().query(
-      `SELECT id, mime_type, created_at, delivered_at,
+      `SELECT id, mime_type, created_at, delivered_at, transcript,
               (audio_base64 <> '') AS has_audio,
               length(audio_base64) AS audio_chars
          FROM public.owner_voice_messages
-        WHERE conversation_id = $1
+        WHERE conversation_id = $1 AND mime_type <> 'text/plain'
         ORDER BY created_at DESC LIMIT 20`,
       [conversationId]
     );
@@ -1538,6 +1756,25 @@ if (adminEnabled) {
       sendOpResult(res, await saveOwnerVoiceMessage(req.params.id, mimeType, audioBase64));
     }
   );
+
+  // «أخذ الميكروفون»: مالك يأخذ التحكم بمحادثة زائر من الذكاء الاصطناعي
+  // أو يرجعه له. أثناء الأخذ لا يرد الذكاء الاصطناعي، ومالك يرد بنفسه
+  // صوتاً (live-voice) أو كتابة (live-text). تحرير تلقائي بعد ١٠ دقائق
+  // دون نشاط من مالك.
+  app.post(base + '/api/live/:id/takeover', requireSession, async (req, res) => {
+    if (!UUID_RE.test(req.params.id)) return res.status(400).json({ ok: false, error: 'invalid_conversation' });
+    sendOpResult(res, await setTakeover(req.params.id, Boolean(req.body && req.body.on)));
+  });
+
+  app.post(base + '/api/live/:id/live-text', requireSession, async (req, res) => {
+    if (!UUID_RE.test(req.params.id)) return res.status(400).json({ ok: false, error: 'invalid_conversation' });
+    if (liveRateLimited('owner-text:' + clientIp(req), 60)) {
+      return res.status(429).json({ ok: false, error: 'rate_limited' });
+    }
+    const text = String((req.body && req.body.text) || '').trim().slice(0, 4000);
+    if (!text) return res.status(400).json({ ok: false, error: 'empty_text' });
+    sendOpResult(res, await saveOwnerTextMessage(req.params.id, text));
+  });
 
   // Sent voice messages for a conversation + manual «مسح» (delete), so
   // مالك can remove a clip himself; delivered clips already have their

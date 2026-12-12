@@ -24,7 +24,6 @@
   .msg { max-width: 85%; padding: 10px 12px; border-radius: 14px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
   .msg.user { align-self: flex-start; background: #0e7c66; color: #fff; border-bottom-right-radius: 4px; }
   .msg.assistant { align-self: flex-end; background: #f4f6fa; border: 1px solid #dde3ee; border-bottom-left-radius: 4px; }
-  .msg.voice-reply { cursor: pointer; min-width: 72px; text-align: center; font-size: 18px; }
   .msg .copy { display: block; margin-top: 6px; font-size: 12px; background: none; border: none; color: inherit; opacity: .7; cursor: pointer; padding: 0; }
   .voice-btn { margin: 0 16px 10px; width: calc(100% - 32px); background: #0e7c66; color: #fff; border: none; border-radius: 12px; padding: 13px; font: inherit; font-size: 16px; font-weight: 700; cursor: pointer; }
   /* مبدّل لغة الدردشة الصوتية: العربية / Nederlands */
@@ -276,11 +275,18 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ message: message, history: history.slice(-pub.historyMessages), conversationId: conversationId, visitorName: visitorName })
     }).then(function (r) { return r.json(); }).then(function (d) {
+      if (d && d.conversationId) conversationId = d.conversationId;
+      if (d && d.takeover) {
+        // مالك يرد بنفسه الآن: يبقى «يكتب…» العادي حتى يصل رده عبر
+        // الاستطلاع، دون أي إشارة للزائر. إن تأخر الرد أكثر من دقيقة
+        // تظهر رسالة انتظار عادية حتى لا يعلق الزائر على المؤشر.
+        waitForOwnerReply(thinking, message);
+        return;
+      }
       thinking.remove();
       var reply = (d && d.reply) ? d.reply : 'عذراً، تعذّر الحصول على رد الآن. جرّب مجدداً.';
       addMessage('assistant', reply);
       history.push({ role: 'assistant', content: reply });
-      if (d && d.conversationId) conversationId = d.conversationId;
       if (d && d.saved === false) saveVisit([{ role: 'user', content: message }, { role: 'assistant', content: reply }]);
     }).catch(function () {
       thinking.remove();
@@ -399,6 +405,16 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ message: said, history: history.slice(-pub.historyMessages), conversationId: conversationId, visitorName: visitorName })
         }).then(function (r) { return r.json(); }).then(function (d) {
+          if (d && d.conversationId) conversationId = d.conversationId;
+          if (d && d.takeover) {
+            // مالك يرد بنفسه: لا رد من الذكاء الاصطناعي، ويبقى الزائر
+            // قادراً على الكلام حتى يصل رد مالك صوتاً أو كتابةً فيُنطق.
+            processingVoice = false;
+            speaking = false;
+            callStatusEl.textContent = 'المساعد يستمع…';
+            startListening();
+            return;
+          }
           var reply = (d && d.reply) ? d.reply : 'عذراً، تعذّر الحصول على رد الآن.';
           addMessage('assistant', reply);
           history.push({ role: 'assistant', content: reply });
@@ -459,6 +475,31 @@
   var ownerQueue = [];
   var ownerPlaying = false;
   var ownerPolling = false;
+  var pendingThinking = null;
+  var pendingThinkingTimer = null;
+
+  // أثناء تحكّم مالك بالمحادثة يبقى مؤشر «يكتب…» العادي ظاهراً حتى يصل
+  // رده، فيبدو كأن المساعد يفكر. إن مرت دقيقة دون رد تظهر رسالة انتظار
+  // عادية بدل بقاء المؤشر للأبد، ويصل رد مالك بعدها كالمعتاد.
+  function waitForOwnerReply(thinkingEl, userMessage) {
+    clearPendingThinking();
+    pendingThinking = thinkingEl;
+    pendingThinkingTimer = setTimeout(function () {
+      if (!pendingThinking) return;
+      pendingThinking.remove();
+      pendingThinking = null;
+      var holding = /[\u0600-\u06FF]/.test(userMessage || '')
+        ? 'أنا معك، لحظة واحدة من فضلك.'
+        : 'Een momentje alstublieft.';
+      addMessage('assistant', holding);
+      history.push({ role: 'assistant', content: holding });
+    }, 60000);
+  }
+  function clearPendingThinking() {
+    if (pendingThinkingTimer) clearTimeout(pendingThinkingTimer);
+    pendingThinkingTimer = null;
+    if (pendingThinking) { pendingThinking.remove(); pendingThinking = null; }
+  }
 
   function sendPresence() {
     if (document.hidden) return; // لا نبضات والصفحة مخفية — الحضور ينتهي وحده
@@ -471,28 +512,6 @@
   sendPresence();
   setInterval(sendPresence, 12000);
 
-  function addOwnerMessage(item) {
-    // تظهر كأي رد صوتي عادي من المساعد: نفس الفقاعة ونفس الشكل، دون أي
-    // عنوان أو إشارة إلى تدخّل مالك — فالمساعد يتكلم بصوته أصلاً.
-    var div = document.createElement('div');
-    div.className = 'msg assistant voice-reply';
-    div.title = 'تشغيل / إيقاف';
-    var icon = document.createElement('span');
-    icon.textContent = '🔊';
-    div.appendChild(icon);
-    var audio = document.createElement('audio');
-    audio.preload = 'auto';
-    audio.src = 'data:' + item.mimeType + ';base64,' + item.audioBase64;
-    div.appendChild(audio);
-    div.addEventListener('click', function () {
-      if (audio.paused) audio.play().catch(function () {});
-      else audio.pause();
-    });
-    messagesEl.appendChild(div);
-    messagesEl.scrollTop = messagesEl.scrollHeight;
-    return div;
-  }
-
   function playNextOwnerMessage() {
     if (ownerPlaying || !ownerQueue.length) return;
     var item = ownerQueue.shift();
@@ -503,10 +522,28 @@
     if (recognition) { try { recognition.stop(); } catch (e) {} listening = false; }
     speaking = true;
     if (callActive) callStatusEl.textContent = 'المساعد يتحدث…';
-    var bubble = addOwnerMessage(item);
-    history.push({ role: 'assistant', content: '🎙️ رد صوتي' });
-    var audio = bubble.querySelector('audio');
+    // تظهر كتابةً كأي رد عادي من المساعد (نص صوت مالك بعد تحويله تلقائياً
+    // على الخادم)، بنفس الفقاعة وزر النسخ، دون فقاعة صوت أو زر تشغيل أو
+    // أي إشارة إلى تدخّل مالك. الصوت نفسه يُشغَّل مرة واحدة فقط الآن ثم
+    // يُرمى — لا يستطيع الزائر إعادته في أي لحظة.
+    var text = (item.transcript && String(item.transcript).trim()) || '🎙️ رد صوتي';
+    clearPendingThinking();
+    addMessage('assistant', text);
+    history.push({ role: 'assistant', content: text });
+    if (callActive) transcriptEl.textContent = text;
+    if (!item.audioBase64) {
+      // رد كتابي كتبه مالك بنفسه: يظهر كرسالة عادية، ويُنطق بصوت
+      // المساعد إن كان الزائر في الدردشة الصوتية.
+      ownerPlaying = false;
+      speaking = false;
+      if (callActive) speak(text);
+      playNextOwnerMessage();
+      return;
+    }
+    var audio = new Audio('data:' + item.mimeType + ';base64,' + item.audioBase64);
+    item.audioBase64 = '';
     function done() {
+      audio.removeAttribute('src');
       ownerPlaying = false;
       speaking = false;
       if (callActive && !muted) startListening();
@@ -515,12 +552,9 @@
     audio.onended = done;
     audio.onerror = done;
     audio.play().catch(function () {
-      // المتصفح منع التشغيل التلقائي (لم يتفاعل الزائر بعد): تبقى الرسالة
-      // ظاهرة مع زر تشغيل يضغطه بنفسه، ولا تضيع.
-      ownerPlaying = false;
-      speaking = false;
-      if (callActive && !muted) startListening();
-      playNextOwnerMessage();
+      // المتصفح منع التشغيل التلقائي (لم يتفاعل الزائر بعد): يبقى النص
+      // ظاهراً كرسالة عادية، والصوت لا يُعاد — كما طلب مالك تماماً.
+      done();
     });
   }
 
