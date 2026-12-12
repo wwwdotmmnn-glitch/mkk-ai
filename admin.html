@@ -95,7 +95,7 @@
         <h2 style="margin:0">🔴 مباشر الآن</h2>
         <span class="muted" id="liveCount"></span>
       </div>
-      <p class="muted" style="margin:8px 0 0">من يدردش مع المساعد الآن. اختر زائراً، سجّل رسالة بصوتك الحقيقي فتصله وتُشغَّل عنده مرة واحدة وتظهر كتابةً كأنها رد من المساعد. أو اضغط «أخذ الميكروفون» لتتحكم بالمحادثة بنفسك: يتوقف الذكاء الاصطناعي عن الرد وترد أنت صوتاً أو كتابة، دون أن يرى الزائر أي إشارة. إن نسيت إرجاع التحكم يعود للذكاء الاصطناعي تلقائياً بعد ١٠ دقائق دون نشاط منك.</p>
+      <p class="muted" style="margin:8px 0 0">من يدردش مع المساعد الآن. اختر زائراً، سجّل رسالة بصوتك الحقيقي فتصله وتُشغَّل عنده مرة واحدة وتظهر كتابةً كأنها رد من المساعد. أو اضغط «أخذ الميكروفون» لتتحكم بالمحادثة بنفسك: يتوقف الذكاء الاصطناعي عن الرد، وتسمع صوت الزائر الحقيقي مباشرة عندك (يُمسح فور سماعه ولا يُخزَّن، ويبقى كلامه كتابةً فقط)، وترد أنت صوتاً أو كتابة، دون أن يرى الزائر أي إشارة. إن نسيت إرجاع التحكم يعود للذكاء الاصطناعي تلقائياً بعد ١٠ دقائق دون نشاط منك.</p>
       <div id="liveList" style="margin-top:12px"><p class="muted">جارٍ التحميل…</p></div>
       <div id="liveDetail" class="hidden">
         <div class="conv-meta" id="liveDetailTitle"></div>
@@ -103,6 +103,7 @@
           <button id="takeoverBtn" class="primary" style="width:auto">🎙️ أخذ الميكروفون</button>
           <span class="muted" id="takeoverState">الذكاء الاصطناعي يرد الآن.</span>
         </div>
+        <div id="visitorVoiceBox" class="hidden" style="margin-top:10px;border:1px solid #6c4cf1;border-radius:12px;padding:12px;background:#1b2142"></div>
         <div id="liveMsgs" class="live-msgs"></div>
         <div class="row" style="margin-top:12px">
           <input id="ownerText" placeholder="اكتب رداً يصل الزائر كأنه من المساعد…" style="flex:1">
@@ -608,7 +609,7 @@
   function startLivePolling() {
     stopLivePolling();
     liveTimer = setInterval(loadLive, 3000);
-    liveMsgTimer = setInterval(function () { if (selectedLiveId) loadLiveMessages(); }, 2000);
+    liveMsgTimer = setInterval(function () { if (selectedLiveId) { loadLiveMessages(); loadVisitorVoice(); } }, 2000);
   }
   function stopLivePolling() {
     if (liveTimer) clearInterval(liveTimer);
@@ -665,8 +666,11 @@
     $('liveDetailTitle').textContent = 'محادثة: ' + selectedLiveName;
     $('sendStatus').textContent = '';
     renderTakeoverState();
+    $('visitorVoiceBox').classList.add('hidden');
+    $('visitorVoiceBox').innerHTML = '';
     loadLive();
     loadLiveMessages();
+    loadVisitorVoice();
   }
 
   $('takeoverBtn').addEventListener('click', function () {
@@ -719,6 +723,63 @@
   }
   $('sendTextBtn').addEventListener('click', sendOwnerText);
   $('ownerText').addEventListener('keydown', function (e) { if (e.key === 'Enter') sendOwnerText(); });
+
+  // صوت الزائر الحي أثناء تحكم مالك: يصل هنا فيُشغَّل تلقائياً مرة
+  // واحدة مع نص كلامه، ثم يُرمى — لا يُخزَّن ولا يمكن إعادته. صوته
+  // مُسح من الخادم لحظة تسليمه لهذه اللوحة أصلاً.
+  var visitorVoiceQueue = [];
+  var visitorVoicePlaying = false;
+  var visitorVoicePolling = false;
+
+  function loadVisitorVoice() {
+    if (!selectedLiveId || document.hidden || visitorVoicePolling) return;
+    visitorVoicePolling = true;
+    api('/api/live/' + encodeURIComponent(selectedLiveId) + '/visitor-voice').then(function (r) {
+      if (r.status === 401) { showLogin(); return; }
+      var clips = (r.body && r.body.clips) || [];
+      clips.forEach(function (c) { visitorVoiceQueue.push(c); });
+      playNextVisitorClip();
+    }).catch(function () {}).finally(function () { visitorVoicePolling = false; });
+  }
+
+  function playNextVisitorClip() {
+    if (visitorVoicePlaying || !visitorVoiceQueue.length) return;
+    var clip = visitorVoiceQueue.shift();
+    visitorVoicePlaying = true;
+    var box = $('visitorVoiceBox');
+    box.classList.remove('hidden');
+    var transcript = clip.transcript ? esc(clip.transcript) : '';
+    box.innerHTML = '<div style="font-weight:700">🔊 صوت الزائر</div>' +
+      (transcript ? '<div style="margin-top:4px">«' + transcript + '»</div>' : '') +
+      '<div class="muted" style="margin-top:4px" id="visitorVoiceState">جارٍ التشغيل… يُمسح بعد السماع ولا يُخزَّن.</div>';
+    var audio = new Audio('data:' + clip.mimeType + ';base64,' + clip.audioBase64);
+    clip.audioBase64 = '';
+    function done() {
+      audio.removeAttribute('src');
+      visitorVoicePlaying = false;
+      var state = $('visitorVoiceState');
+      if (state) state.textContent = 'سمعته ✅ حُذف الصوت، وبقي كلامه كتابةً في المحادثة.';
+      playNextVisitorClip();
+    }
+    audio.onended = done;
+    audio.onerror = done;
+    audio.play().catch(function () {
+      // المتصفح منع التشغيل التلقائي: زر واحد للتشغيل، وبعده يُمسح.
+      // المقطع موجود في ذاكرة هذه الصفحة فقط الآن، لا في أي تخزين.
+      var state = $('visitorVoiceState');
+      if (!state) { done(); return; }
+      state.innerHTML = '';
+      var btn = document.createElement('button');
+      btn.className = 'primary small';
+      btn.style.width = 'auto';
+      btn.textContent = '▶ تشغيل صوت الزائر';
+      btn.addEventListener('click', function () {
+        btn.disabled = true;
+        audio.play().catch(done);
+      });
+      state.appendChild(btn);
+    });
+  }
 
   function loadLiveMessages() {
     if (!selectedLiveId || document.hidden) return;

@@ -31,7 +31,7 @@ app.use((req, res, next) => {
   // Owner voice messages carry base64 audio (up to ~1.5MB), so that one
   // admin route gets its own larger parser below; everything else keeps
   // the small default limit.
-  if (req.path.endsWith('/live-voice')) return next();
+  if (req.path.endsWith('/live-voice') || req.path.endsWith('/visitor-voice')) return next();
   return jsonParser(req, res, next);
 });
 app.use(express.static(path.join(__dirname, 'public')));
@@ -415,7 +415,7 @@ function defaultSettings() {
     hintText: 'دردشة ذكاء اصطناعي — اكتب سؤالك، أو اضغط «دردشة صوتية» للتحدث.',
     voiceButtonLabel: '🎙️ دردشة صوتية',
     inputPlaceholder: 'اكتب رسالتك إلى mkk Ai…',
-    consentText: 'بالضغط على «بدء الدردشة الصوتية» أنت توافق على استخدام الميكروفون. كلامك يُحوَّل إلى نص في متصفحك، ويُحفظ نص المحادثة في هذه المحادثة، وتُقرأ الردود بصوت مالك المستنسخ عندما تكون خدمة الصوت مفعّلة على الخادم، وإلا بصوت جهازك.',
+    consentText: 'بالضغط على «بدء الدردشة الصوتية» أنت توافق على استخدام الميكروفون. كلامك يُحوَّل إلى نص في متصفحك، ويُحفظ نص المحادثة في هذه المحادثة، وتُقرأ الردود بصوت مالك المستنسخ عندما تكون خدمة الصوت مفعّلة على الخادم، وإلا بصوت جهازك. أثناء الدردشة الصوتية قد يُسمَع صوتك مباشرة للرد عليك، ولا يُحفظ صوتك — يبقى النص المكتوب فقط. Tijdens het spraakgesprek kan je stem live worden gehoord om je te antwoorden; je stem wordt niet bewaard, alleen de geschreven tekst blijft.',
     // الذكاء الاصطناعي
     geminiModel: 'gemini-3.5-flash-lite',
     openaiModel: 'gpt-4o-mini',
@@ -869,7 +869,11 @@ app.get('/api/public-settings', (req, res) => {
     hintText: s.hintText,
     voiceButtonLabel: s.voiceButtonLabel,
     inputPlaceholder: s.inputPlaceholder,
-    consentText: s.consentText,
+    // إشعار سماع الصوت مباشرة مضمون دائماً حتى لو حفظ مالك نص موافقة أقدم
+    // في إعداداته قبل وجود هذه الميزة.
+    consentText: /يُسمَع صوتك مباشرة|stem live worden gehoord/.test(s.consentText || '')
+      ? s.consentText
+      : (s.consentText + ' أثناء الدردشة الصوتية قد يُسمَع صوتك مباشرة للرد عليك، ولا يُحفظ صوتك — يبقى النص المكتوب فقط. Tijdens het spraakgesprek kan je stem live worden gehoord om je te antwoorden; je stem wordt niet bewaard, alleen de geschreven tekst blijft.'),
     clonedVoiceEnabled: s.clonedVoiceEnabled,
     speechLanguage: s.speechLanguage,
     longReplyThreshold: s.longReplyThreshold,
@@ -1074,6 +1078,8 @@ async function deleteConversationById(id) {
       try {
         await ensureLiveTables();
         await getPgPool().query('DELETE FROM public.owner_voice_messages WHERE conversation_id = $1', [id]);
+        await getPgPool().query('DELETE FROM public.visitor_voice_clips WHERE conversation_id = $1', [id]);
+        await getPgPool().query('DELETE FROM public.conversation_takeover WHERE conversation_id = $1', [id]);
         await getPgPool().query('DELETE FROM public.visitor_presence WHERE conversation_id = $1', [id]);
       } catch (e) { /* live tables are optional */ }
       return { ok: true, deleted: true };
@@ -1097,6 +1103,8 @@ async function deleteAllConversations() {
       try {
         await ensureLiveTables();
         await getPgPool().query('DELETE FROM public.owner_voice_messages');
+        await getPgPool().query('DELETE FROM public.visitor_voice_clips');
+        await getPgPool().query('DELETE FROM public.conversation_takeover');
         await getPgPool().query('DELETE FROM public.visitor_presence');
       } catch (e) { /* live tables are optional */ }
       return { ok: true, deleted: true };
@@ -1169,6 +1177,21 @@ function ensureLiveTables() {
         taken_at timestamptz NOT NULL DEFAULT now(),
         last_owner_activity timestamptz NOT NULL DEFAULT now()
       )`);
+      // صوت الزائر الحي أثناء «أخذ الميكروفون» فقط: مقاطع عابرة تُسمَع
+      // عند مالك مرة واحدة ثم يُمسح صوتها فوراً، ولا تبقى إلا كتابة
+      // كلام الزائر في سجل المحادثة. غير المسلَّم يُحذف بعد ساعتين.
+      await pool.query(`CREATE TABLE IF NOT EXISTS public.visitor_voice_clips (
+        id uuid PRIMARY KEY,
+        conversation_id uuid NOT NULL,
+        mime_type text NOT NULL,
+        audio_base64 text NOT NULL,
+        transcript text,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        delivered_at timestamptz
+      )`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS visitor_voice_clips_pending_idx
+        ON public.visitor_voice_clips (conversation_id, created_at)
+        WHERE delivered_at IS NULL`);
       // إعدادات التطبيق والردود الجاهزة الخاصة بمالك (قسم «الإعدادات»).
       await pool.query(`CREATE TABLE IF NOT EXISTS public.app_settings (
         key text PRIMARY KEY,
@@ -1294,6 +1317,10 @@ async function listLiveVisitors() {
     await getPgPool().query("DELETE FROM public.visitor_presence WHERE last_seen < now() - interval '1 hour'");
     await getPgPool().query("DELETE FROM public.owner_voice_messages WHERE delivered_at IS NULL AND created_at < now() - interval '1 day'");
     await getPgPool().query("DELETE FROM public.owner_voice_messages WHERE delivered_at IS NOT NULL AND delivered_at < now() - interval '7 days'");
+    // صوت الزائر لا يُخزَّن: غير المسلَّم يُحذف بعد ساعتين، وعلامات
+    // التسليم الصغيرة بعد يوم واحد.
+    await getPgPool().query("DELETE FROM public.visitor_voice_clips WHERE delivered_at IS NULL AND created_at < now() - interval '2 hours'");
+    await getPgPool().query("DELETE FROM public.visitor_voice_clips WHERE delivered_at IS NOT NULL AND delivered_at < now() - interval '1 day'");
     await getPgPool().query(
       "DELETE FROM public.conversation_takeover WHERE last_owner_activity < now() - ($1::int * interval '1 millisecond')",
       [TAKEOVER_IDLE_MS]
@@ -1506,6 +1533,82 @@ async function claimOwnerVoiceMessages(conversationId) {
   }
 }
 
+// ---- صوت الزائر الحي أثناء «أخذ الميكروفون» ----
+// مالك يسمع صوت الزائر الحقيقي مباشرة أثناء تحكمه بالمحادثة، ذهاباً
+// وإياباً، دون تخزين: المقطع يعبر الخادم لحظياً، يُمسح صوته فور تسليمه
+// للوحة مالك، ويبقى في السجل نص كلام الزائر فقط (التعرّف الصوتي في
+// متصفح الزائر كما هو). لا يُقبل أي مقطع إلا ومحادثته تحت تحكم مالك
+// فعلاً الآن، فلا تسجيل ولا رفع في الدردشة العادية إطلاقاً.
+const VISITOR_CLIP_MAX_PENDING = 10;
+
+async function saveVisitorVoiceClip(conversationId, mimeType, audioBase64, transcript) {
+  // الشرط الأساسي: تحكّم مالك فعّال بهذه المحادثة الآن، وإلا لا يُحفظ شيء.
+  if (!(await isTakeoverActive(conversationId))) {
+    return { ok: false, status: 403, error: 'takeover_not_active' };
+  }
+  if (!process.env.DATABASE_URL) return { ok: false, status: 503, error: 'database_not_configured' };
+  try {
+    await ensureLiveTables();
+    const pool = getPgPool();
+    await pool.query("DELETE FROM public.visitor_voice_clips WHERE delivered_at IS NULL AND created_at < now() - interval '2 hours'");
+    const pending = await pool.query(
+      'SELECT count(*)::int AS n FROM public.visitor_voice_clips WHERE conversation_id = $1 AND delivered_at IS NULL',
+      [conversationId]
+    );
+    if (pending.rows[0] && pending.rows[0].n >= VISITOR_CLIP_MAX_PENDING) {
+      return { ok: false, status: 429, error: 'too_many_pending_clips' };
+    }
+    const id = randomUUID();
+    await pool.query(
+      'INSERT INTO public.visitor_voice_clips (id, conversation_id, mime_type, audio_base64, transcript) VALUES ($1, $2, $3, $4, $5)',
+      [id, conversationId, mimeType, audioBase64, transcript || null]
+    );
+    return { ok: true, id };
+  } catch (e) {
+    return { ok: false, status: 502, error: 'pg_error' };
+  }
+}
+
+// تسليم مقاطع صوت الزائر للوحة مالك (جلسة المالك فقط): كل مقطع يُسلَّم
+// مرة واحدة ويُمسح صوته من التخزين في نفس الخطوة، فلا أرشيف ولا إعادة.
+async function claimVisitorVoiceClips(conversationId) {
+  if (!process.env.DATABASE_URL) return { ok: false, status: 503, error: 'database_not_configured' };
+  try {
+    await ensureLiveTables();
+    await getPgPool().query("DELETE FROM public.visitor_voice_clips WHERE delivered_at IS NULL AND created_at < now() - interval '2 hours'");
+    const r = await getPgPool().query(
+      `WITH pending AS (
+         SELECT id, mime_type, audio_base64, transcript, created_at
+           FROM public.visitor_voice_clips
+          WHERE conversation_id = $1 AND delivered_at IS NULL
+          ORDER BY created_at ASC LIMIT 5
+          FOR UPDATE SKIP LOCKED
+       ), cleared AS (
+         UPDATE public.visitor_voice_clips c
+            SET delivered_at = now(), audio_base64 = ''
+           FROM pending p WHERE c.id = p.id
+         RETURNING c.id
+       )
+       SELECT p.id, p.mime_type, p.audio_base64, p.transcript, p.created_at
+         FROM pending p JOIN cleared c ON c.id = p.id
+        ORDER BY p.created_at ASC`,
+      [conversationId]
+    );
+    return {
+      ok: true,
+      clips: (r.rows || []).map((m) => ({
+        id: m.id,
+        mimeType: m.mime_type,
+        audioBase64: m.audio_base64,
+        transcript: m.transcript || null,
+        createdAt: m.created_at,
+      })),
+    };
+  } catch (e) {
+    return { ok: false, status: 502, error: 'pg_error' };
+  }
+}
+
 async function listSentVoiceMessages(conversationId) {
   if (!process.env.DATABASE_URL) return { ok: false, status: 503, error: 'database_not_configured' };
   try {
@@ -1558,8 +1661,47 @@ app.get('/api/owner-messages', async (req, res) => {
   const conversationId = String((req.query && req.query.conversationId) || '');
   if (!UUID_RE.test(conversationId)) return res.status(400).json({ ok: false, error: 'invalid_conversation' });
   if (liveRateLimited('poll:' + clientIp(req), 120)) return res.status(429).json({ ok: false, error: 'rate_limited' });
-  res.json(await claimOwnerVoiceMessages(conversationId));
+  const result = await claimOwnerVoiceMessages(conversationId);
+  // تعرف الصفحة من هذا الاستطلاع إن كان مالك يتحكم بالمحادثة الآن، فلا
+  // تسجّل صوت الزائر ولا ترفعه إلا أثناء تحكمه فقط.
+  result.takeover = await isTakeoverActive(conversationId);
+  res.json(result);
 });
+
+// POST /api/visitor-voice { conversationId, mimeType, audioBase64, transcript? }
+// مقطع صوت الزائر الحي أثناء «أخذ الميكروفون» فقط. يُرفض تماماً إن لم
+// يكن مالك متحكماً بهذه المحادثة الآن، فلا تسجيل ولا تخزين في الدردشة
+// العادية. الصوت يُمسح فور سماعه في لوحة مالك، ويبقى النص فقط في السجل.
+const visitorVoiceParser = express.json({ limit: '2.5mb' });
+app.post(
+  '/api/visitor-voice',
+  (req, res, next) => visitorVoiceParser(req, res, (err) => {
+    if (err) return res.status(413).json({ ok: false, error: 'audio_too_large' });
+    next();
+  }),
+  async (req, res) => {
+    const body = req.body || {};
+    const conversationId = String(body.conversationId || '');
+    if (!UUID_RE.test(conversationId)) return res.status(400).json({ ok: false, error: 'invalid_conversation' });
+    if (liveRateLimited('visitor-voice-ip:' + clientIp(req), 20)
+      || liveRateLimited('visitor-voice-conv:' + conversationId, 20)) {
+      return res.status(429).json({ ok: false, error: 'rate_limited' });
+    }
+    const mimeType = String(body.mimeType || '');
+    const audioBase64 = String(body.audioBase64 || '');
+    if (!OWNER_AUDIO_MIME_RE.test(mimeType)) {
+      return res.status(400).json({ ok: false, error: 'invalid_audio_type' });
+    }
+    if (!audioBase64 || !/^[A-Za-z0-9+/=]+$/.test(audioBase64)) {
+      return res.status(400).json({ ok: false, error: 'invalid_audio' });
+    }
+    if (Math.floor((audioBase64.length * 3) / 4) > OWNER_AUDIO_MAX_BYTES) {
+      return res.status(413).json({ ok: false, error: 'audio_too_large' });
+    }
+    const transcript = body.transcript ? String(body.transcript).trim().slice(0, 4000) : null;
+    sendOpResult(res, await saveVisitorVoiceClip(conversationId, mimeType, audioBase64, transcript));
+  }
+);
 
 // GET /api/forwarded?token=ADMIN_TOKEN
 // قائمة الأسئلة الموصَّلة إلى مالك بحالة new، ليقرأها مالك في تطبيق Muse.
@@ -1726,6 +1868,13 @@ if (adminEnabled) {
   app.get(base + '/api/live/:id/messages', requireSession, async (req, res) => {
     if (!UUID_RE.test(req.params.id)) return res.status(400).json({ ok: false, error: 'invalid_conversation' });
     sendOpResult(res, await listConversationMessages(req.params.id));
+  });
+
+  // صوت الزائر الحي أثناء تحكم مالك: يُسلَّم للوحته مرة واحدة ويُمسح
+  // صوته من التخزين في نفس اللحظة — سماع مباشر فقط، دون أي أرشيف.
+  app.get(base + '/api/live/:id/visitor-voice', requireSession, async (req, res) => {
+    if (!UUID_RE.test(req.params.id)) return res.status(400).json({ ok: false, error: 'invalid_conversation' });
+    sendOpResult(res, await claimVisitorVoiceClips(req.params.id));
   });
 
   const bigJsonParser = express.json({ limit: '2.5mb' });
