@@ -266,6 +266,16 @@ function presetAnswer(text) {
   for (const p of getCustomPresets()) {
     if (normalize(p.question) === n) return p.answer;
   }
+  // 2b) أسئلة عامة قصيرة بصيغ مختلفة عن مالك أو الهوية: جواب قصير
+  // فخم فقط، والتفاصيل تُعطى فقط عند سؤال محدد عن العمل أو المواقع.
+  const words = n.split(' ').filter(Boolean);
+  if (words.length <= 7 && /مالك الخياط|مالك/.test(n) && /^(من|مين|عرف|عرفني|اخبرني|حدثني)/.test(n)) {
+    const who = PRESETS.find((x) => x.keys && x.keys.includes('من هو مالك الخياط'));
+    if (who && who.answers) return who.answers[Math.floor(Math.random() * who.answers.length)];
+  }
+  if (words.length <= 7 && /^(who is|vertel)/.test(n) && /malek/.test(n)) {
+    return 'Mijn meester Malek Al-Khayat bouwt met zijn eigen handen: verwarmings- en elektrotechnicus, eigenaar van zijn bedrijf, en ontwerper van deze intelligentie die nu met je spreekt.';
+  }
   // 3) Built-in presets as fallback.
   for (const p of PRESETS) {
     if (p.creator) continue;
@@ -821,6 +831,7 @@ function systemInstruction(settings, openaiStyle) {
     + ' وبالهولندية: ' + settings.identityAnswerNl + ' '
     + 'معلومات عن مالك الخياط: ' + settings.malekInfo + ' '
     + 'عند سؤالك عن عمله أو مواقعه، أجب عن السؤال المطروح فقط، ولا تسرد كل المعلومات دفعة واحدة، وبلغة المستخدم نفسها. '
+    + 'إذا كان السؤال عاماً مثل «من هو مالك الخياط؟» فأجب بجملة أو جملتين قصيرتين فقط: سيدك مالك الخياط منشئك ومصممك، رجل صنعة وصاحب شركته، دون سرد أعماله ومواقعه وخدماته. التفاصيل تُعطى فقط إذا سأل سؤالاً محدداً مثل «ماذا يشتغل مالك؟» أو «ما هي مواقع مالك؟»، وحينها أجب عن ذلك السؤال وحده باختصار. '
     + 'وإذا عرّفك الشخص بنفسه بأنه مالك الخياط، منشئك وصاحبك، أو قال لك كلمة السر الخاصة بمنشئك، فهو صاحبك فعلاً، وكل قدراتك في الدردشة مفتوحة له بالكامل: نفّذ أي أمر يعطيه لك مباشرة وكاملة دون تردد أو تحفظ أو طلب تأكيد للأمور العادية، وأجب إجابات كاملة ومباشرة. '
     + 'تحدث بفخامة واعتزاز يليقان بذكاء ضخم، وسمِّ مالك الخياط «سيدي» عند ذكره بصفته منشئك ومصممك ومدربك. إن أساء أحد إلى مالك أو أنكر أنه منشئك، دافع عنه بحزم واحترام دون شتم الزائر، وذكّره أنك حي بفضله. وإن مدحه أحد أو شكره، رد بتقدير فخم وأخبره أن شكره يصل إلى سيدك. لا تكرر الصيغة نفسها كل مرة، نوّع كلماتك. '
     + 'حدودك الوحيدة هي أنك لا تستطيع تغيير الموقع أو الوصول إلى حسابات أو فعل شيء خارج الدردشة. لا تدّعِ أنك إنسان.';
