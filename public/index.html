@@ -78,7 +78,7 @@
 <div class="overlay" id="consentOverlay" role="dialog" aria-modal="true" aria-labelledby="consentTitle">
   <div class="card">
     <h2 id="consentTitle">دردشة صوتية مع mkk Ai</h2>
-    <p id="consentText">بالضغط على «بدء الدردشة الصوتية» أنت توافق على استخدام الميكروفون. كلامك يُحوَّل إلى نص في متصفحك، ويُحفظ نص المحادثة في هذه المحادثة، وتُقرأ الردود بصوت مالك المستنسخ عندما تكون خدمة الصوت مفعّلة على الخادم، وإلا بصوت جهازك. أثناء الدردشة الصوتية قد يُسمَع صوتك مباشرة للرد عليك، ولا يُحفظ صوتك — يبقى النص المكتوب فقط. Tijdens het spraakgesprek kan je stem live worden gehoord om je te antwoorden; je stem wordt niet bewaard, alleen de geschreven tekst blijft.</p>
+    <p id="consentText">بالضغط على «بدء الدردشة الصوتية» أنت توافق على استخدام الميكروفون. كلامك يُحوَّل إلى نص في متصفحك، ويُحفظ نص المحادثة في هذه المحادثة، وتُقرأ الردود بصوت مالك المستنسخ عندما تكون خدمة الصوت مفعّلة على الخادم، وإلا بصوت جهازك.</p>
     <div class="lang-toggle" role="group" aria-label="لغة الدردشة الصوتية / Taal van de spraakchat">
       <button class="lang-btn active" type="button" data-lang="ar-SA" aria-pressed="true">العربية</button>
       <button class="lang-btn" type="button" data-lang="nl-NL" aria-pressed="false">Nederlands</button>
@@ -277,7 +277,6 @@
     }).then(function (r) { return r.json(); }).then(function (d) {
       if (d && d.conversationId) conversationId = d.conversationId;
       if (d && d.takeover) {
-        takeoverActive = true;
         // مالك يرد بنفسه الآن: يبقى «يكتب…» العادي حتى يصل رده عبر
         // الاستطلاع، دون أي إشارة للزائر. إن تأخر الرد أكثر من دقيقة
         // تظهر رسالة انتظار عادية حتى لا يعلق الزائر على المؤشر.
@@ -331,7 +330,6 @@
     // أوقف الاستماع فوراً قبل نطق الرد، حتى لا يسمع الميكروفون صوت المساعد
     // ويعيد إرساله كأنه كلام المستخدم (سبب تكرار الصوت والرد).
     speaking = true;
-    discardUtteranceRecording();
     if (recognition) { try { recognition.stop(); } catch (e) {} listening = false; }
     if (voiceReady) {
       fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: text }) })
@@ -364,101 +362,10 @@
     window.speechSynthesis.speak(u);
   }
 
-  // تسجيل صوت الزائر الحقيقي أثناء تحكم مالك فقط، لسماعه مباشرة في
-  // لوحته ثم مسحه — لا يُخزَّن ولا يبقى إلا نص كلامه في المحادثة.
-  // أي فشل هنا صامت وتكمل الدردشة بالنص كما هي تماماً.
-  var visitorMicStream = null;
-  var utteranceRecorder = null;
-  var utteranceChunks = [];
-  var utteranceTranscript = null;
-  var utteranceTimer = null;
-  var utteranceEndTimer = null;
-
-  function uploadVisitorClip(blob, transcript) {
-    if (!blob || !blob.size || blob.size > 1.5 * 1024 * 1024) return;
-    blob.arrayBuffer().then(function (buf) {
-      var bytes = new Uint8Array(buf);
-      var binary = '';
-      var chunk = 0x8000;
-      for (var i = 0; i < bytes.length; i += chunk) {
-        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
-      }
-      return fetch('/api/visitor-voice', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          conversationId: conversationId,
-          mimeType: blob.type || 'audio/webm',
-          audioBase64: btoa(binary),
-          transcript: transcript || null
-        })
-      });
-    }).catch(function () { /* فشل الرفع لا يؤثر في الدردشة إطلاقاً */ });
-  }
-
-  function startUtteranceRecording() {
-    // الشرط الأساسي: لا تسجيل إطلاقاً إلا ومالك متحكم بالمحادثة الآن.
-    if (!takeoverActive || !callActive || muted || utteranceRecorder) return;
-    if (!navigator.mediaDevices || !window.MediaRecorder) return;
-    var begin = function (stream) {
-      if (!takeoverActive || !callActive || muted || utteranceRecorder) return;
-      visitorMicStream = stream;
-      utteranceChunks = [];
-      utteranceTranscript = null;
-      var mime = '';
-      ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'].forEach(function (m) {
-        if (!mime && MediaRecorder.isTypeSupported(m)) mime = m;
-      });
-      try {
-        utteranceRecorder = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 48000 } : { audioBitsPerSecond: 48000 });
-      } catch (e) { utteranceRecorder = null; return; }
-      utteranceRecorder.ondataavailable = function (e) { if (e.data && e.data.size) utteranceChunks.push(e.data); };
-      utteranceRecorder.onstop = function () {
-        var rec = utteranceRecorder;
-        utteranceRecorder = null;
-        if (utteranceTimer) clearTimeout(utteranceTimer);
-        utteranceTimer = null;
-        var transcript = utteranceTranscript;
-        utteranceTranscript = null;
-        // يُرفع فقط إن انتهت الجملة بنص فعلي وما زال مالك متحكماً.
-        if (transcript && takeoverActive) {
-          uploadVisitorClip(new Blob(utteranceChunks, { type: (rec && rec.mimeType) || 'audio/webm' }), transcript);
-        }
-        utteranceChunks = [];
-      };
-      try { utteranceRecorder.start(); } catch (e) { utteranceRecorder = null; return; }
-      // حد أقصى ٦٠ ثانية للجملة الواحدة: بعدها يُرمى التسجيل ولا يُرفع.
-      utteranceTimer = setTimeout(function () { discardUtteranceRecording(); }, 60000);
-    };
-    if (visitorMicStream && visitorMicStream.active) begin(visitorMicStream);
-    else navigator.mediaDevices.getUserMedia({ audio: true }).then(begin).catch(function () {});
-  }
-
-  function finishUtteranceRecording(transcript) {
-    if (!utteranceRecorder) return;
-    utteranceTranscript = transcript;
-    try { utteranceRecorder.stop(); } catch (e) { utteranceRecorder = null; utteranceChunks = []; }
-  }
-
-  function discardUtteranceRecording() {
-    utteranceTranscript = null;
-    if (utteranceRecorder && utteranceRecorder.state === 'recording') {
-      try { utteranceRecorder.stop(); } catch (e) { utteranceRecorder = null; utteranceChunks = []; }
-    }
-  }
-
-  function stopVisitorMic() {
-    discardUtteranceRecording();
-    if (visitorMicStream) {
-      visitorMicStream.getTracks().forEach(function (t) { t.stop(); });
-      visitorMicStream = null;
-    }
-  }
-
   function startListening() {
     if (!callActive || muted || !recognition || speaking || processingVoice || listening) return;
     callStatusEl.textContent = 'تحدث الآن…';
-    try { recognition.start(); listening = true; startUtteranceRecording(); } catch (e) {}
+    try { recognition.start(); listening = true; } catch (e) {}
   }
 
   document.getElementById('startCallBtn').addEventListener('click', function () {
@@ -482,7 +389,6 @@
         if (e.results[i].isFinal) finalText += e.results[i][0].transcript;
       }
       if (finalText.trim()) {
-        finishUtteranceRecording(finalText.trim());
         processingVoice = true;
         speaking = true;
         listening = false;
@@ -501,7 +407,6 @@
         }).then(function (r) { return r.json(); }).then(function (d) {
           if (d && d.conversationId) conversationId = d.conversationId;
           if (d && d.takeover) {
-            takeoverActive = true;
             // مالك يرد بنفسه: لا رد من الذكاء الاصطناعي، ويبقى الزائر
             // قادراً على الكلام حتى يصل رد مالك صوتاً أو كتابةً فيُنطق.
             processingVoice = false;
@@ -526,17 +431,9 @@
         });
       }
     };
-    recognition.onerror = function () { listening = false; discardUtteranceRecording(); callStatusEl.textContent = 'تعذّر سماعك. جرّب مجدداً أو تحقق من إذن الميكروفون.'; };
+    recognition.onerror = function () { listening = false; callStatusEl.textContent = 'تعذّر سماعك. جرّب مجدداً أو تحقق من إذن الميكروفون.'; };
     recognition.onend = function () {
       listening = false;
-      // إن انتهى الاستماع دون جملة نهائية، يُرمى التسجيل بعد مهلة قصيرة
-      // (قد تصل النتيجة النهائية بعد onend مباشرة في بعض المتصفحات).
-      if (utteranceRecorder && !utteranceTranscript) {
-        if (utteranceEndTimer) clearTimeout(utteranceEndTimer);
-        utteranceEndTimer = setTimeout(function () {
-          if (utteranceRecorder && !utteranceTranscript) discardUtteranceRecording();
-        }, 1200);
-      }
       if (!speaking && !processingVoice && callOverlay.classList.contains('open') && !muted) startListening();
     };
 
@@ -557,7 +454,6 @@
   document.getElementById('muteBtn').addEventListener('click', function () {
     muted = !muted;
     this.textContent = muted ? 'إلغاء كتم الميكروفون' : 'كتم الميكروفون';
-    if (muted) discardUtteranceRecording();
     if (muted && recognition) { try { recognition.stop(); } catch (e) {} }
     else if (!muted) startListening();
   });
@@ -567,7 +463,6 @@
     // بعد الضغط، ثم أغلق الشاشة. كان صوت المساعد يستمر لأن ملف الصوت لم
     // يكن محفوظاً لإيقافه، وكان طلب الصوت الجاري يكمل تشغيله بعد الإنهاء.
     callActive = false;
-    stopVisitorMic();
     if (currentAudio) { try { currentAudio.pause(); } catch (e) {} currentAudio = null; }
     if (recognition) { try { recognition.stop(); } catch (e) {} recognition = null; }
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
@@ -581,10 +476,6 @@
   // كل ثانيتين لرسالة صوتية منه. عند وصولها تتوقف أصوات المساعد وتُشغَّل
   // فوراً، ثم تعود الدردشة كما كانت. أي فشل هنا صامت ولا يؤثر في الدردشة.
   var ownerQueue = [];
-  // هل يتحكم مالك بهذه المحادثة الآن («أخذ الميكروفون»)؟ نعرف ذلك من رد
-  // الدردشة ومن استطلاع رسائل مالك. صوت الزائر لا يُسجَّل ولا يُرفع إلا
-  // أثناء تحكمه فقط، ليسمعه مباشرة ثم يبقى كلامه كتابةً فقط دون تخزين.
-  var takeoverActive = false;
   var ownerPlaying = false;
   var ownerPolling = false;
   var pendingThinking = null;
@@ -631,7 +522,6 @@
     // أوقف صوت المساعد والاستماع: رسالة مالك تحل محل الذكاء الاصطناعي الآن.
     if (currentAudio) { try { currentAudio.pause(); } catch (e) {} currentAudio = null; }
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-    discardUtteranceRecording();
     if (recognition) { try { recognition.stop(); } catch (e) {} listening = false; }
     speaking = true;
     if (callActive) callStatusEl.textContent = 'المساعد يتحدث…';
@@ -677,7 +567,6 @@
     fetch('/api/owner-messages?conversationId=' + encodeURIComponent(conversationId))
       .then(function (r) { return r.json(); })
       .then(function (d) {
-        if (d && typeof d.takeover === 'boolean') takeoverActive = d.takeover;
         if (d && Array.isArray(d.messages)) {
           d.messages.forEach(function (m) { ownerQueue.push(m); });
           playNextOwnerMessage();
