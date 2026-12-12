@@ -27,11 +27,13 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 const jsonParser = express.json({ limit: '200kb' });
+const chatJsonParser = express.json({ limit: '3mb' }); // صورة مضغوطة من الزائر لتحليلها
 app.use((req, res, next) => {
   // Owner voice messages carry base64 audio (up to ~1.5MB), so that one
   // admin route gets its own larger parser below; everything else keeps
   // the small default limit.
   if (req.path.endsWith('/live-voice')) return next();
+  if (req.path === '/api/chat') return chatJsonParser(req, res, next);
   return jsonParser(req, res, next);
 });
 app.use(express.static(path.join(__dirname, 'public')));
@@ -837,7 +839,7 @@ function systemInstruction(settings, openaiStyle) {
     + 'حدودك الوحيدة هي أنك لا تستطيع تغيير الموقع أو الوصول إلى حسابات أو فعل شيء خارج الدردشة. لا تدّعِ أنك إنسان.';
 }
 
-async function geminiReply(history, text, settings) {
+async function geminiReply(history, text, settings, image) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) return null;
   const contents = [
@@ -845,7 +847,7 @@ async function geminiReply(history, text, settings) {
       role: m.role === 'assistant' ? 'model' : 'user',
       parts: [{ text: String(m.content || '').slice(0, 2000) }],
     })),
-    { role: 'user', parts: [{ text }] },
+    { role: 'user', parts: image ? [{ text }, { inline_data: { mime_type: image.mimeType, data: image.data } }] : [{ text }] },
   ];
   const body = {
     system_instruction: { parts: [{ text: systemInstruction(settings, false) }] },
@@ -878,8 +880,8 @@ async function geminiReply(history, text, settings) {
   return null;
 }
 
-async function generativeReply(history, text, settings) {
-  const gemini = await geminiReply(history, text, settings);
+async function generativeReply(history, text, settings, image) {
+  const gemini = await geminiReply(history, text, settings, image);
   if (gemini) return gemini;
   const key = process.env.OPENAI_API_KEY;
   if (!key) return null;
@@ -964,6 +966,19 @@ app.get('/api/public-settings', (req, res) => {
 app.post('/api/chat', async (req, res) => {
   const message = String((req.body && req.body.message) || '').trim();
   if (!message) return res.status(400).json({ ok: false, error: 'اكتب رسالتك أولاً.' });
+  // صورة اختيارية لتحليلها: أنواع صور معروفة فقط وحجم محدود، وتُحلَّل
+  // في هذا الطلب فقط ولا تُحفظ في قاعدة البيانات.
+  let image = null;
+  const rawImage = req.body && req.body.image;
+  if (rawImage && typeof rawImage === 'object') {
+    const mimeType = String(rawImage.mimeType || '');
+    const data = String(rawImage.data || '');
+    if (['image/jpeg', 'image/png', 'image/webp'].includes(mimeType) && data.length > 100 && data.length <= 2400000 && /^[A-Za-z0-9+/=]+$/.test(data)) {
+      image = { mimeType, data };
+    } else {
+      return res.status(400).json({ ok: false, error: 'الصورة غير صالحة أو كبيرة جداً.' });
+    }
+  }
 
   const history = (req.body && req.body.history) || [];
   const settings = getSettings();
@@ -1023,11 +1038,11 @@ app.post('/api/chat', async (req, res) => {
 
   // 3) الرد العادي: إجابات جاهزة، ثم توليدي، ثم رد احتياطي
   if (!reply) {
-    reply = presetAnswer(message);
+    reply = image ? null : presetAnswer(message);
     preset = Boolean(reply);
   }
   if (!reply) {
-    reply = await generativeReply(history, message, settings);
+    reply = await generativeReply(history, message, settings, image);
     if (!reply) {
       // Fallback in the user's own language: Dutch questions get a Dutch reply.
       reply = /[\u0600-\u06FF]/.test(message) ? settings.fallbackAr : settings.fallbackNl;

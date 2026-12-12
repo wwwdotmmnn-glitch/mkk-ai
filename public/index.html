@@ -57,6 +57,16 @@
     background: rgba(255,255,255,.07); color: #fff; outline: none; }
   .composer input::placeholder { color: #9d97c4; }
   .composer input:focus { border-color: #22d3ee; box-shadow: 0 0 0 3px rgba(34,211,238,.25); }
+  .composer .attach-btn { flex: none; width: 52px; padding: 0; font-size: 22px; color: #e9e6ff;
+    background: rgba(255,255,255,.08); border: 1px solid rgba(167,139,250,.45); box-shadow: none; }
+  #imagePreview { display: none; align-items: center; gap: 12px; margin: 4px 18px 0; padding: 10px 14px;
+    background: rgba(255,255,255,.07); border: 1px solid rgba(103,232,249,.45); border-radius: 18px; }
+  #imagePreview.open { display: flex; }
+  #imagePreview img { width: 54px; height: 54px; object-fit: cover; border-radius: 12px; }
+  #imagePreview span { flex: 1; color: #d9d4ff; font-size: 14.5px; }
+  #removeImageBtn { border: none; background: rgba(239,68,68,.2); color: #fecaca; border-radius: 999px;
+    padding: 8px 14px; font: inherit; font-weight: 700; cursor: pointer; }
+  .msg img.sent-image { display: block; max-width: 100%; border-radius: 14px; margin-bottom: 8px; }
   .composer button { border: none; border-radius: 999px; padding: 0 26px; font: inherit; font-weight: 800; font-size: 16px; cursor: pointer; color: #06202b;
     background: linear-gradient(135deg,#67e8f9,#2dd4bf); box-shadow: 0 8px 22px rgba(45,212,191,.4); }
   .composer button:disabled, .voice-btn:disabled { opacity: .6; cursor: wait; }
@@ -126,7 +136,14 @@
     <button class="voice-btn" id="voiceBtn" type="button">🎙️ دردشة صوتية</button>
   </div>
 
+  <div id="imagePreview">
+    <img id="imagePreviewImg" alt="" />
+    <span id="imagePreviewText">صورة جاهزة للتحليل — اكتب سؤالك عنها أو أرسلها مباشرة</span>
+    <button id="removeImageBtn" type="button">إزالة</button>
+  </div>
   <form class="composer" id="composer">
+    <button class="attach-btn" id="attachBtn" type="button" aria-label="إرفاق صورة لتحليلها">📷</button>
+    <input id="imageInput" type="file" accept="image/*" hidden />
     <input id="input" type="text" placeholder="اكتب رسالتك إلى mkk Ai…" autocomplete="off" />
     <button id="sendBtn" type="submit">إرسال</button>
   </form>
@@ -241,7 +258,9 @@
       noReply: 'عذراً، تعذّر الحصول على رد الآن. جرّب مجدداً.',
       noServerChat: 'عذراً، تعذّر الوصول إلى الخادم. تحقق من اتصالك ثم جرّب مجدداً.',
       unsupported: 'متصفحك لا يدعم التعرّف على الصوت المباشر. يمكنك استخدام الدردشة النصية، أو جرّب متصفح Chrome على الحاسوب أو الهاتف.',
-      holding: 'أنا معك، لحظة واحدة من فضلك.', orbLabel: 'المقاطعة والتحدث'
+      holding: 'أنا معك، لحظة واحدة من فضلك.', orbLabel: 'المقاطعة والتحدث',
+      attach: 'إرفاق صورة لتحليلها', imageReady: 'صورة جاهزة للتحليل — اكتب سؤالك عنها أو أرسلها مباشرة',
+      removeImage: 'إزالة', analyzeDefault: 'حلّل هذه الصورة واشرح لي ما فيها.', imageSent: '📷 صورة'
     },
     'nl-NL': {
       tagline: 'Kunstmatige intelligentie met de stem en aanwezigheid van Malek Al-Khayat',
@@ -258,7 +277,9 @@
       noReply: 'Sorry, ik kon nu geen antwoord krijgen. Probeer het opnieuw.',
       noServerChat: 'Sorry, de server is niet bereikbaar. Controleer je verbinding en probeer opnieuw.',
       unsupported: 'Je browser ondersteunt geen directe spraakherkenning. Gebruik de tekstchat, of probeer Chrome op computer of telefoon.',
-      holding: 'Een momentje alstublieft.', orbLabel: 'Onderbreken en spreken'
+      holding: 'Een momentje alstublieft.', orbLabel: 'Onderbreken en spreken',
+      attach: 'Foto bijvoegen om te analyseren', imageReady: 'Foto klaar om te analyseren — schrijf je vraag erover of verstuur direct',
+      removeImage: 'Verwijderen', analyzeDefault: 'Analyseer deze foto en leg uit wat erop staat.', imageSent: '📷 Foto'
     }
   };
   var callStateKey = 'listening';
@@ -290,6 +311,9 @@
     document.getElementById('endCallBtn').textContent = T('end');
     document.getElementById('muteBtn').textContent = (typeof muted !== 'undefined' && muted) ? T('unmute') : T('mute');
     document.getElementById('orbBtn').setAttribute('aria-label', T('orbLabel'));
+    document.getElementById('attachBtn').setAttribute('aria-label', T('attach'));
+    document.getElementById('imagePreviewText').textContent = T('imageReady');
+    document.getElementById('removeImageBtn').textContent = T('removeImage');
     if (typeof welcomeBubble !== 'undefined' && welcomeBubble && history.length === 0) {
       welcomeBubble.querySelector('span').textContent = T('welcome');
     }
@@ -378,9 +402,21 @@
 
   function sendMessage(text) {
     var message = (text || input.value || '').trim();
+    var imageToSend = pendingImage;
+    if (!message && imageToSend) message = T('analyzeDefault');
     if (!message) return;
+    pendingImage = null;
+    imageInput.value = '';
+    document.getElementById('imagePreview').classList.remove('open');
     input.value = '';
     addMessage('user', message);
+    if (imageToSend) {
+      var sentImg = document.createElement('img');
+      sentImg.className = 'sent-image';
+      sentImg.src = imageToSend.preview;
+      messagesEl.lastChild.insertBefore(sentImg, messagesEl.lastChild.firstChild);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
     history.push({ role: 'user', content: message });
     sendBtn.disabled = true;
     var thinking = document.createElement('div');
@@ -391,7 +427,7 @@
     fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: message, history: history.slice(-pub.historyMessages), conversationId: conversationId, visitorName: visitorName })
+      body: JSON.stringify({ message: message, history: history.slice(-pub.historyMessages), conversationId: conversationId, visitorName: visitorName, image: imageToSend ? { mimeType: imageToSend.mimeType, data: imageToSend.data } : undefined })
     }).then(function (r) { return r.json(); }).then(function (d) {
       if (d && d.conversationId) conversationId = d.conversationId;
       if (d && d.takeover) {
@@ -413,6 +449,38 @@
   }
 
   document.getElementById('composer').addEventListener('submit', function (e) { e.preventDefault(); sendMessage(); });
+
+  // تحليل الصور: زر كاميرا يفتح الكاميرا أو المعرض، تُضغط الصورة في
+  // المتصفح قبل الإرسال توفيراً للحصة، وتُرسل مع السؤال لتحليلها فقط.
+  var pendingImage = null;
+  var imageInput = document.getElementById('imageInput');
+  document.getElementById('attachBtn').addEventListener('click', function () { imageInput.click(); });
+  document.getElementById('removeImageBtn').addEventListener('click', function () {
+    pendingImage = null;
+    imageInput.value = '';
+    document.getElementById('imagePreview').classList.remove('open');
+  });
+  imageInput.addEventListener('change', function () {
+    var file = imageInput.files && imageInput.files[0];
+    if (!file) return;
+    var url = URL.createObjectURL(file);
+    var img = new Image();
+    img.onload = function () {
+      var max = 1024;
+      var scale = Math.min(1, max / Math.max(img.width, img.height));
+      var canvas = document.createElement('canvas');
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+      canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+      var dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+      pendingImage = { mimeType: 'image/jpeg', data: dataUrl.split(',')[1], preview: dataUrl };
+      document.getElementById('imagePreviewImg').src = dataUrl;
+      document.getElementById('imagePreview').classList.add('open');
+      URL.revokeObjectURL(url);
+      input.focus();
+    };
+    img.src = url;
+  });
 
   // ---------------- الدردشة الصوتية ----------------
   var consentOverlay = document.getElementById('consentOverlay');
