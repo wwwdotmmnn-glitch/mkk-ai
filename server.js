@@ -399,6 +399,9 @@ function defaultSettings() {
   return {
     // الصوت
     voiceId: '', // فارغ = استخدام ELEVENLABS_VOICE_ID من Vercel
+    voiceProvider: 'auto', // auto = ElevenLabs ثم Fish Audio عند الفشل/النفاد
+    fishVoiceId: '', // معرف صوت مالك في Fish Audio (reference_id)
+    fishModel: 's3-pro-free', // النموذج المجاني للتجربة؛ s3-pro هو المدفوع
     clonedVoiceEnabled: true,
     ttsModel: process.env.ELEVENLABS_MODEL_ID || 'eleven_multilingual_v2',
     voiceRatePerMinute: 10,
@@ -519,6 +522,12 @@ function sanitizeSettings(input) {
   if (out.voiceId && !/^[A-Za-z0-9_-]{10,64}$/.test(out.voiceId)) {
     return { error: '«معرف الصوت» غير صالح. انسخه كما هو من ElevenLabs، أو اتركه فارغاً لاستخدام الافتراضي.' };
   }
+  if ((err = str('voiceProvider', 20, 'مزود الصوت'))) return { error: err };
+  if (!['auto', 'elevenlabs', 'fish'].includes(out.voiceProvider)) return { error: '«مزود الصوت» غير معروف. اختر من القائمة.' };
+  if ((err = str('fishVoiceId', 64, 'معرف صوت Fish Audio', true))) return { error: err };
+  if (out.fishVoiceId && !/^[A-Za-z0-9_-]{10,64}$/.test(out.fishVoiceId)) return { error: '«معرف صوت Fish Audio» غير صالح. انسخه كما هو أو اتركه فارغاً.' };
+  if ((err = str('fishModel', 32, 'نموذج Fish Audio'))) return { error: err };
+  if (!['s3-pro-free', 's3-pro', 's2.1-pro', 's2-pro', 's1'].includes(out.fishModel)) return { error: '«نموذج Fish Audio» غير معروف. اختر من القائمة.' };
   if ((err = bool('clonedVoiceEnabled', 'الصوت المستنسخ'))) return { error: err };
   if ((err = str('ttsModel', 64, 'نموذج الصوت'))) return { error: err };
   if (!TTS_MODELS.includes(out.ttsModel) && out.ttsModel !== (process.env.ELEVENLABS_MODEL_ID || '')) {
@@ -848,6 +857,8 @@ app.get('/api/health', (req, res) => {
     supabaseSavingConfigured: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY),
     directDbConfigured: Boolean(process.env.DATABASE_URL),
     elevenLabsConfigured: Boolean(process.env.ELEVENLABS_API_KEY && (getSettings().voiceId || process.env.ELEVENLABS_VOICE_ID)),
+    fishAudioConfigured: Boolean(process.env.FISH_API_KEY && (getSettings().fishVoiceId || process.env.FISH_VOICE_ID)),
+    voiceProvider: getSettings().voiceProvider,
     clonedVoiceEnabled: getSettings().clonedVoiceEnabled,
     generativeReplies: Boolean(process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY),
     supabaseUrlHost,
@@ -1859,24 +1870,53 @@ app.post('/api/visits', async (req, res) => {
   res.json({ ok: true, saved: saved.saved, reason: saved.saved ? null : saved.reason, conversationId });
 });
 
-// POST /api/voice  { text }  -> audio/mpeg (ElevenLabs, server-side only)
-// Simple per-IP rate limit so one visitor cannot drain the ElevenLabs credits.
+// POST /api/voice  { text }  -> audio/mpeg
+// مزودا صوت: ElevenLabs وFish Audio. الإعداد voiceProvider يحدد الترتيب:
+// auto = ElevenLabs أولاً ثم Fish عند الفشل أو نفاد الرصيد، حتى يستمر
+// صوت مالك بعد انتهاء اشتراك ElevenLabs. المفاتيح في متغيرات البيئة فقط.
 const voiceHits = new Map();
+
+async function ttsElevenLabs(text, settings) {
+  const apiKey = process.env.ELEVENLABS_API_KEY;
+  const voiceId = settings.voiceId || process.env.ELEVENLABS_VOICE_ID;
+  if (!apiKey || !voiceId) throw new Error('elevenlabs_not_configured');
+  const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`, {
+    method: 'POST',
+    headers: { 'xi-api-key': apiKey, 'Content-Type': 'application/json', Accept: 'audio/mpeg' },
+    body: JSON.stringify({
+      text,
+      model_id: settings.ttsModel,
+      voice_settings: { stability: settings.voiceStability, similarity_boost: settings.voiceSimilarity },
+    }),
+  });
+  if (!r.ok) throw new Error(`elevenlabs_${r.status}`);
+  return Buffer.from(await r.arrayBuffer());
+}
+
+async function ttsFishAudio(text, settings) {
+  const apiKey = process.env.FISH_API_KEY;
+  const referenceId = settings.fishVoiceId || process.env.FISH_VOICE_ID;
+  if (!apiKey || !referenceId) throw new Error('fish_not_configured');
+  const r = await fetch('https://api.fish.audio/v1/tts', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+      model: settings.fishModel || 's3-pro-free',
+    },
+    body: JSON.stringify({ text, reference_id: referenceId, format: 'mp3' }),
+  });
+  if (!r.ok) throw new Error(`fish_${r.status}`);
+  return Buffer.from(await r.arrayBuffer());
+}
+
 app.post('/api/voice', async (req, res) => {
   const settings = getSettings();
   const text = String((req.body && req.body.text) || '').trim().slice(0, settings.voiceTextMaxChars);
   if (!text) return res.status(400).json({ ok: false, error: 'لا يوجد نص للنطق.' });
-
-  // إن أوقف مالك الصوت المستنسخ من إعداداته، ترد الصفحة بصوت الجهاز.
   if (!settings.clonedVoiceEnabled) {
     return res.status(503).json({ ok: false, error: 'cloned_voice_disabled', message: 'الصوت المستنسخ متوقف من إعدادات لوحة التحكم.' });
   }
-  const apiKey = process.env.ELEVENLABS_API_KEY;
-  const voiceId = settings.voiceId || process.env.ELEVENLABS_VOICE_ID;
-  if (!apiKey || !voiceId) {
-    return res.status(503).json({ ok: false, error: 'الصوت المستنسخ غير مفعّل على الخادم بعد. أدخل ELEVENLABS_API_KEY و ELEVENLABS_VOICE_ID في متغيرات البيئة.' });
-  }
-
   const ip = req.ip || req.socket.remoteAddress || 'unknown';
   const now = Date.now();
   const hits = (voiceHits.get(ip) || []).filter((t) => now - t < 60_000);
@@ -1884,27 +1924,27 @@ app.post('/api/voice', async (req, res) => {
   hits.push(now);
   voiceHits.set(ip, hits);
 
-  try {
-    const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`, {
-      method: 'POST',
-      headers: { 'xi-api-key': apiKey, 'Content-Type': 'application/json', Accept: 'audio/mpeg' },
-      body: JSON.stringify({
-        text,
-        model_id: settings.ttsModel,
-        voice_settings: { stability: settings.voiceStability, similarity_boost: settings.voiceSimilarity },
-      }),
-    });
-    if (!r.ok) {
-      const body = await r.text();
-      return res.status(502).json({ ok: false, error: `ردّت ElevenLabs بحالة ${r.status}.`, detail: body.slice(0, 300) });
+  const order = settings.voiceProvider === 'fish'
+    ? [['fish', ttsFishAudio], ['elevenlabs', ttsElevenLabs]]
+    : settings.voiceProvider === 'elevenlabs'
+      ? [['elevenlabs', ttsElevenLabs]]
+      : [['elevenlabs', ttsElevenLabs], ['fish', ttsFishAudio]];
+  const errors = [];
+  for (const [name, fn] of order) {
+    try {
+      const buf = await fn(text, settings);
+      if (buf && buf.length > 0) {
+        res.setHeader('Content-Type', 'audio/mpeg');
+        res.setHeader('Content-Length', buf.length);
+        res.setHeader('X-Voice-Provider', name);
+        return res.send(buf);
+      }
+      errors.push(`${name}_empty`);
+    } catch (e) {
+      errors.push(e.message || name);
     }
-    const buf = Buffer.from(await r.arrayBuffer());
-    res.setHeader('Content-Type', 'audio/mpeg');
-    res.setHeader('Content-Length', buf.length);
-    res.send(buf);
-  } catch (e) {
-    res.status(502).json({ ok: false, error: 'تعذّر الوصول إلى ElevenLabs. تحقق من اتصال الشبكة.' });
   }
+  return res.status(503).json({ ok: false, error: 'voice_unavailable', detail: errors.join(',') });
 });
 
 app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
