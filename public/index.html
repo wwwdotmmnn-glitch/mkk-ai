@@ -606,6 +606,9 @@
           history.push({ role: 'assistant', content: reply });
           if (d && d.conversationId) conversationId = d.conversationId;
           transcriptEl.textContent = reply;
+          // حفظ الدردشة الصوتية في لوحة مالك مثل الكتابية تماماً —
+          // كان هذا الحفظ ناقصاً فلا تصل محادثات الصوت إلى اللوحة.
+          if (d && d.saved === false) saveVisit([{ role: 'user', content: said }, { role: 'assistant', content: reply }]);
           setCallStatus('speaking');
           processingVoice = false;
           speak(reply);
