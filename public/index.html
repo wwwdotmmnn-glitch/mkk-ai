@@ -71,7 +71,7 @@
     background: linear-gradient(135deg,#67e8f9,#2dd4bf); box-shadow: 0 8px 22px rgba(45,212,191,.4); }
   .composer button:disabled, .voice-btn:disabled { opacity: .6; cursor: wait; }
   .hint { text-align: center; color: #8f89b8; font-size: 12.5px; padding: 2px 18px 16px; margin: 0; }
-  .overlay { position: fixed; inset: 0; background: rgba(5,2,18,.72); backdrop-filter: blur(10px);
+  .overlay { position: fixed; inset: 0; width: 100%; overflow: hidden; background: rgba(5,2,18,.72); backdrop-filter: blur(10px);
     display: none; align-items: center; justify-content: center; padding: 18px; z-index: 20; }
   .overlay.open { display: flex; }
   .card { width: 100%; max-width: 520px; padding: 28px; border-radius: 28px; line-height: 1.9; color: #f1efff;
@@ -79,13 +79,13 @@
     border: 1px solid rgba(167,139,250,.5); box-shadow: 0 30px 80px rgba(0,0,0,.6), 0 0 40px rgba(124,58,237,.35); }
   .card h2 { margin: 0 0 10px; font-size: 24px; text-align: center; }
   .card .row { display: flex; gap: 10px; margin-top: 20px; }
-  .card .row button { flex: 1; padding: 15px; border-radius: 999px; font: inherit; font-weight: 800; font-size: 16px; cursor: pointer; }
+  .card .row button { flex: 1; min-width: 0; white-space: normal; padding: 15px; border-radius: 999px; font: inherit; font-weight: 800; font-size: 16px; cursor: pointer; }
   .primary { background: linear-gradient(90deg,#7c3aed,#db2777); color: #fff; border: none; box-shadow: 0 10px 26px rgba(219,39,119,.45); }
   .secondary { background: rgba(255,255,255,.08); border: 1px solid rgba(167,139,250,.45); color: #e9e6ff; }
   .danger { background: linear-gradient(135deg,#ef4444,#b91c1c); color: #fff; border: none; box-shadow: 0 10px 26px rgba(239,68,68,.4); }
   /* وضع الصوت الكامل: الكرة الحية */
   #callOverlay { padding: 0; background: radial-gradient(800px 600px at 50% 38%, rgba(124,58,237,.5), transparent 65%), linear-gradient(170deg,#0b0620,#150a33 60%,#071826); }
-  .call-screen { width: 100%; max-width: 640px; min-height: 100dvh; margin: 0 auto; padding: 30px 22px 26px;
+  .call-screen { width: 100%; max-width: min(640px, 100vw); overflow-x: hidden; min-height: 100dvh; margin: 0 auto; padding: 30px 22px 26px;
     display: flex; flex-direction: column; align-items: center; text-align: center; }
   .call-screen h2 { margin: 0; font-size: 26px;
     background: linear-gradient(90deg,#fff,#c4b5fd,#67e8f9); -webkit-background-clip: text; background-clip: text; color: transparent; }
@@ -108,10 +108,10 @@
   #callStatus { font-size: 21px; font-weight: 800; margin: 0 0 10px; color: #fff; }
   #liveTranscript { color: #d9d4ff; font-size: 17px; line-height: 1.9; min-height: 64px; max-height: 22dvh; overflow-y: auto; white-space: pre-wrap; padding: 0 6px; }
   .call-actions { display: flex; gap: 12px; width: 100%; margin-top: 18px; }
-  .call-actions button { flex: 1; padding: 16px; border-radius: 999px; font: inherit; font-weight: 800; font-size: 16.5px; cursor: pointer; }
+  .call-actions button { flex: 1; min-width: 0; white-space: normal; padding: 16px; border-radius: 999px; font: inherit; font-weight: 800; font-size: 16.5px; cursor: pointer; }
   @media (max-width: 560px) {
     header h1 { font-size: 25px; } .status { display: none; }
-    .msg { max-width: 92%; } .composer button { padding: 0 20px; }
+    .msg { max-width: 92%; } .composer button { padding: 0 16px; } .call-actions button { font-size: 15px; padding: 15px 8px; } header .tagline { font-size: 12.5px; }
   }
 </style>
 </head>
