@@ -21,6 +21,9 @@
 
 const express = require('express');
 const path = require('path');
+const net = require('net');
+const tls = require('tls');
+const dns = require('dns').promises;
 const { randomUUID, createHash, createHmac, timingSafeEqual } = require('crypto');
 
 const app = express();
@@ -1893,6 +1896,85 @@ if (adminEnabled) {
   // «الإعدادات»: كل إعدادات التطبيق بيد مالك من لوحته. الأسرار لا تظهر
   // هنا أبداً — تبقى في Vercel. بدون قاعدة بيانات: تظهر القيم الافتراضية
   // والحفظ يرد بخطأ واضح بدل أن ينكسر شيء.
+
+  // فحص أمان دفاعي لمواقع مالك فقط، من لوحته السرية وحدها.
+  // قائمة سماح صارمة: لا يمكن فحص أي موقع آخر من هنا أبداً.
+  const OWN_SITES = {
+    'mkk-ai': 'mkk-ai.vercel.app',
+    'games': 'games-one-ashen.vercel.app',
+    'mkk-services': 'mkk-services.vercel.app',
+    'mkk-hub': 'mkk-hub.vercel.app',
+  };
+  function checkPort(host, port) {
+    return new Promise((resolve) => {
+      const sock = net.connect({ host, port, timeout: 1800 });
+      sock.once('connect', () => { sock.destroy(); resolve(true); });
+      sock.once('timeout', () => { sock.destroy(); resolve(false); });
+      sock.once('error', () => resolve(false));
+    });
+  }
+  function tlsInfo(host) {
+    return new Promise((resolve) => {
+      const sock = tls.connect({ host, port: 443, servername: host, timeout: 4000 }, () => {
+        const cert = sock.getPeerCertificate();
+        sock.destroy();
+        resolve(cert && cert.valid_to ? { validTo: cert.valid_to, issuer: cert.issuer && (cert.issuer.O || cert.issuer.CN) } : null);
+      });
+      sock.once('error', () => resolve(null));
+      sock.once('timeout', () => { sock.destroy(); resolve(null); });
+    });
+  }
+  app.post(base + '/api/security-scan', requireSession, async (req, res) => {
+    const host = OWN_SITES[String((req.body && req.body.site) || '')];
+    if (!host) return res.status(400).json({ ok: false, error: 'اختر أحد مواقعك فقط.' });
+    const findings = [];
+    const started = Date.now();
+    let status = null; const headers = {};
+    try {
+      const r = await fetch('https://' + host + '/', { redirect: 'manual', signal: AbortSignal.timeout(10000) });
+      status = r.status;
+      ['strict-transport-security', 'content-security-policy', 'x-frame-options', 'x-content-type-options', 'referrer-policy', 'permissions-policy'].forEach((h) => { headers[h] = r.headers.get(h); });
+    } catch (e) { findings.push({ level: 'bad', text: 'الموقع لا يرد على HTTPS: ' + String(e && e.message || e).slice(0, 120) }); }
+    if (status) findings.push({ level: status < 400 ? 'good' : 'warn', text: 'الموقع يرد على HTTPS بحالة ' + status + ' خلال ' + (Date.now() - started) + ' مللي ثانية.' });
+    const headerNames = {
+      'strict-transport-security': 'HSTS (إجبار HTTPS)',
+      'content-security-policy': 'CSP (منع حقن السكربتات)',
+      'x-frame-options': 'منع تضمين الموقع داخل مواقع أخرى',
+      'x-content-type-options': 'منع تخمين نوع الملفات',
+      'referrer-policy': 'سياسة الإحالة',
+      'permissions-policy': 'سياسة صلاحيات المتصفح',
+    };
+    Object.keys(headerNames).forEach((h) => {
+      findings.push(headers[h]
+        ? { level: 'good', text: 'موجود: ' + headerNames[h] }
+        : { level: 'warn', text: 'ناقص: ' + headerNames[h] + ' — يستحسن إضافته.' });
+    });
+    try {
+      const r2 = await fetch('http://' + host + '/', { redirect: 'manual', signal: AbortSignal.timeout(8000) });
+      const loc = r2.headers.get('location') || '';
+      findings.push(loc.startsWith('https://')
+        ? { level: 'good', text: 'HTTP يحوّل تلقائياً إلى HTTPS الآمن.' }
+        : { level: 'warn', text: 'HTTP لا يحوّل بوضوح إلى HTTPS (الحالة ' + r2.status + ').' });
+    } catch (e) { findings.push({ level: 'warn', text: 'تعذّر فحص تحويل HTTP.' }); }
+    const cert = await tlsInfo(host);
+    if (cert && cert.validTo) {
+      const days = Math.round((new Date(cert.validTo) - Date.now()) / 86400000);
+      findings.push({ level: days > 14 ? 'good' : 'bad', text: 'شهادة الأمان صالحة حتى ' + cert.validTo + ' (تبقّى نحو ' + days + ' يوماً)' + (cert.issuer ? '، صادرة عن ' + cert.issuer : '') + '.' });
+    } else findings.push({ level: 'warn', text: 'تعذّر قراءة شهادة الأمان.' });
+    const ports = [80, 443, 22, 21, 25, 3306, 5432, 6379, 27017];
+    const open = [];
+    await Promise.all(ports.map(async (port) => { if (await checkPort(host, port)) open.push(port); }));
+    open.sort((a, b) => a - b);
+    const risky = open.filter((x) => x !== 80 && x !== 443);
+    findings.push({ level: risky.length ? 'bad' : 'good', text: 'المنافذ المفتوحة: ' + (open.join('، ') || 'لا شيء') + (risky.length ? ' — منافذ حساسة مفتوحة: ' + risky.join('، ') : ' — لا منافذ حساسة مفتوحة، ممتاز.') });
+    try {
+      const addrs = await dns.resolve4(host);
+      findings.push({ level: 'good', text: 'DNS يعمل، عناوين الموقع: ' + addrs.join('، ') });
+    } catch (e) { findings.push({ level: 'warn', text: 'تعذّر حل DNS.' }); }
+    const score = Math.max(0, 100 - findings.filter((f) => f.level === 'warn').length * 8 - findings.filter((f) => f.level === 'bad').length * 25);
+    res.json({ ok: true, host, score, findings, scannedAt: new Date().toISOString() });
+  });
+
   app.get(base + '/api/settings', requireSession, async (req, res) => {
     if (process.env.DATABASE_URL) await refreshSettings();
     res.json({

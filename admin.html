@@ -125,6 +125,21 @@
     </section>
 
     <section class="card">
+      <h2>🛡️ فحص أمان مواقعي</h2>
+      <p class="muted" style="margin:0 0 12px">فحص دفاعي لمواقعك أنت فقط، من لوحتك السرية وحدها: شهادة الأمان، ترويسات الحماية، تحويل HTTP، والمنافذ المفتوحة. لا يمكن فحص أي موقع آخر من هنا.</p>
+      <div class="row">
+        <select id="scanSite" style="flex:1">
+          <option value="mkk-ai">mkk Ai — mkk-ai.vercel.app</option>
+          <option value="games">ألعاب مالك — games-one-ashen.vercel.app</option>
+          <option value="mkk-services">العمل — mkk-services.vercel.app</option>
+          <option value="mkk-hub">التطبيق الجامع — mkk-hub.vercel.app</option>
+        </select>
+        <button id="scanBtn" class="primary" style="width:auto">افحص موقعي</button>
+      </div>
+      <div id="scanResult" style="margin-top:12px"></div>
+    </section>
+
+    <section class="card">
       <h2>⚙️ الإعدادات</h2>
       <p class="muted" style="margin:0 0 6px">كل إعدادات التطبيق بيدك من هنا، دون تعديل أي كود. المفاتيح السرية وكلمة سر اللوحة فقط تبقى في Vercel لأمانك، ولا تظهر هنا أبداً.</p>
       <p class="muted" style="margin:0 0 12px">اضغط على أي سطر لفتح إعداداته. لا يُحفظ أي تغيير إلا عند ضغط «حفظ الإعدادات» في الأسفل، فلا تخف من الضغط بالخطأ.</p>
@@ -203,6 +218,30 @@
     return fetch(base + path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts || {}))
       .then(function (r) { return r.json().then(function (j) { return { status: r.status, body: j }; }); });
   }
+
+  $('scanBtn').addEventListener('click', function () {
+    var btn = $('scanBtn');
+    btn.disabled = true;
+    $('scanResult').innerHTML = '<p class="muted">جارٍ الفحص… قد يستغرق بضع ثوانٍ.</p>';
+    api('/api/security-scan', { method: 'POST', body: JSON.stringify({ site: $('scanSite').value }) })
+      .then(function (r) {
+        btn.disabled = false;
+        if (!r.body || !r.body.ok) {
+          $('scanResult').innerHTML = '<p class="muted">' + esc((r.body && r.body.error) || 'تعذّر الفحص.') + '</p>';
+          return;
+        }
+        var icons = { good: '✅', warn: '⚠️', bad: '🔴' };
+        var html = '<p style="font-size:19px;margin:0 0 10px">نتيجة أمان <b>' + esc(r.body.host) + '</b>: <b>' + r.body.score + '/100</b></p>';
+        r.body.findings.forEach(function (f) {
+          html += '<p style="margin:6px 0">' + (icons[f.level] || '•') + ' ' + esc(f.text) + '</p>';
+        });
+        $('scanResult').innerHTML = html;
+      })
+      .catch(function () {
+        btn.disabled = false;
+        $('scanResult').innerHTML = '<p class="muted">تعذّر الوصول إلى الخادم.</p>';
+      });
+  });
 
   function showLogin() {
     $('loginView').classList.remove('hidden');
