@@ -393,6 +393,7 @@
     // الحفظ يتم عبر الخادم فقط — المتصفح لا يتصل بـ Supabase مباشرة أبداً.
     fetch('/api/visits', {
       method: 'POST',
+      keepalive: true,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ conversationId: conversationId, visitorName: visitorName, messages: msgs })
     }).then(function (r) { return r.json(); }).then(function (d) {
