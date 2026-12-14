@@ -335,6 +335,7 @@
       { key: 'voiceProvider', label: 'مزود الصوت (تلقائي = ElevenLabs ثم Fish Audio المجاني عند الفشل أو نفاد الرصيد)', type: 'select', options: ['auto', 'elevenlabs', 'fish'] },
       { key: 'fishVoiceId', label: 'معرف صوت مالك في Fish Audio (reference_id — اتركه فارغاً لاستخدام FISH_VOICE_ID من Vercel)', type: 'text', dir: 'ltr' },
       { key: 'fishModel', label: 'نموذج Fish Audio (s3-pro-free هو المجاني للتجربة)', type: 'select', dir: 'ltr', options: ['s3-pro-free', 's3-pro', 's2.1-pro', 's2-pro', 's1'] },
+      { key: 'imageGenEnabled', label: 'توليد الصور المجاني (Cloudflare)', type: 'checkbox', hint: 'الزائر يكتب «ارسم…» فيولّد صورة. يحتاج CLOUDFLARE_ACCOUNT_ID وCLOUDFLARE_API_TOKEN في Vercel.' },
       { key: 'clonedVoiceEnabled', label: 'الصوت المستنسخ مفعّل (إن أوقفته، تُقرأ الردود بصوت جهاز الزائر)', type: 'checkbox' },
       { key: 'ttsModel', label: 'نموذج الصوت', type: 'select', dir: 'ltr', options: ['eleven_multilingual_v2', 'eleven_flash_v2_5', 'eleven_turbo_v2_5', 'eleven_multilingual_v1', 'eleven_monolingual_v1'] },
       { key: 'voiceRatePerMinute', label: 'حد طلبات الصوت في الدقيقة لكل زائر', type: 'number', min: 1, max: 120 },

@@ -469,6 +469,7 @@ function defaultSettings() {
     voiceProvider: 'auto', // auto = ElevenLabs ثم Fish Audio عند الفشل/النفاد
     fishVoiceId: '', // معرف صوت مالك في Fish Audio (reference_id)
     fishModel: 's3-pro-free', // النموذج المجاني للتجربة؛ s3-pro هو المدفوع
+    imageGenEnabled: true, // توليد الصور المجاني عبر Cloudflare Workers AI
     clonedVoiceEnabled: true,
     ttsModel: process.env.ELEVENLABS_MODEL_ID || 'eleven_multilingual_v2',
     voiceRatePerMinute: 10,
@@ -601,6 +602,7 @@ function sanitizeSettings(input) {
   if ((err = str('fishModel', 32, 'نموذج Fish Audio'))) return { error: err };
   if (!['s3-pro-free', 's3-pro', 's2.1-pro', 's2-pro', 's1'].includes(out.fishModel)) return { error: '«نموذج Fish Audio» غير معروف. اختر من القائمة.' };
   if ((err = bool('clonedVoiceEnabled', 'الصوت المستنسخ'))) return { error: err };
+  if ((err = bool('imageGenEnabled', 'توليد الصور'))) return { error: err };
   if ((err = str('ttsModel', 64, 'نموذج الصوت'))) return { error: err };
   if (!TTS_MODELS.includes(out.ttsModel) && out.ttsModel !== (process.env.ELEVENLABS_MODEL_ID || '')) {
     return { error: '«نموذج الصوت» غير معروف. اختر نموذجاً من القائمة.' };
@@ -933,6 +935,8 @@ app.get('/api/health', (req, res) => {
     elevenLabsConfigured: Boolean(process.env.ELEVENLABS_API_KEY && (getSettings().voiceId || process.env.ELEVENLABS_VOICE_ID)),
     fishAudioConfigured: Boolean(process.env.FISH_API_KEY && (getSettings().fishVoiceId || process.env.FISH_VOICE_ID)),
     voiceProvider: getSettings().voiceProvider,
+    imageGenConfigured: Boolean(process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_API_TOKEN),
+    imageGenEnabled: getSettings().imageGenEnabled,
     clonedVoiceEnabled: getSettings().clonedVoiceEnabled,
     generativeReplies: Boolean(process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY),
     supabaseUrlHost,
@@ -962,6 +966,43 @@ app.get('/api/public-settings', (req, res) => {
     funnyLineNl: s.funnyLineNl,
     historyMessages: s.historyMessages,
   });
+});
+
+
+// POST /api/generate-image { prompt }
+// توليد صورة مجاني عبر Cloudflare Workers AI (FLUX.1 schnell)، نحو 170
+// صورة يومياً ضمن الحصة المجانية. المفاتيح في متغيرات البيئة فقط:
+// CLOUDFLARE_ACCOUNT_ID وCLOUDFLARE_API_TOKEN. حد لكل زائر حتى لا تنفد
+// الحصة على يد زائر واحد، ومفتاح إيقاف من لوحة مالك.
+app.post('/api/generate-image', async (req, res) => {
+  const settings = getSettings();
+  if (!settings.imageGenEnabled) return res.status(403).json({ ok: false, error: 'image_gen_disabled' });
+  const accountId = (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
+  const apiToken = (process.env.CLOUDFLARE_API_TOKEN || '').trim();
+  if (!accountId || !apiToken) return res.status(503).json({ ok: false, error: 'image_gen_not_configured' });
+  const prompt = String((req.body && req.body.prompt) || '').trim().slice(0, 800);
+  if (!prompt) return res.status(400).json({ ok: false, error: 'اكتب وصف الصورة أولاً.' });
+  if (liveRateLimited('image-gen:' + clientIp(req), 6)) {
+    return res.status(429).json({ ok: false, error: 'طلبات صور كثيرة. انتظر قليلاً ثم جرّب مجدداً.' });
+  }
+  try {
+    const r = await fetch('https://api.cloudflare.com/client/v4/accounts/' + encodeURIComponent(accountId) + '/ai/run/@cf/black-forest-labs/flux-1-schnell', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + apiToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt, steps: 4 }),
+      signal: AbortSignal.timeout(60000),
+    });
+    const data = await r.json().catch(() => null);
+    const b64 = data && data.result && data.result.image;
+    if (!r.ok || !b64) {
+      console.error('Cloudflare image generation failed', r.status);
+      return res.status(502).json({ ok: false, error: 'تعذّر توليد الصورة الآن. جرّب مجدداً بعد قليل.' });
+    }
+    res.json({ ok: true, image: 'data:image/jpeg;base64,' + b64 });
+  } catch (e) {
+    console.error('Cloudflare image generation error', e && e.message);
+    res.status(502).json({ ok: false, error: 'تعذّر توليد الصورة الآن. جرّب مجدداً بعد قليل.' });
+  }
 });
 
 // POST /api/chat  { message, history?, conversationId?, visitorName? }

@@ -260,7 +260,8 @@
       unsupported: 'متصفحك لا يدعم التعرّف على الصوت المباشر. يمكنك استخدام الدردشة النصية، أو جرّب متصفح Chrome على الحاسوب أو الهاتف.',
       holding: 'أنا معك، لحظة واحدة من فضلك.', orbLabel: 'المقاطعة والتحدث',
       attach: 'إرفاق صورة لتحليلها', imageReady: 'صورة جاهزة للتحليل — اكتب سؤالك عنها أو أرسلها مباشرة',
-      removeImage: 'إزالة', analyzeDefault: 'حلّل هذه الصورة واشرح لي ما فيها.', imageSent: '📷 صورة'
+      removeImage: 'إزالة', analyzeDefault: 'حلّل هذه الصورة واشرح لي ما فيها.', imageSent: '📷 صورة',
+      drawing: '🎨 أرسم لك الآن…', drawn: 'تفضّل، هذه صورتك 🎨', drawFail: 'عذراً، تعذّر توليد الصورة الآن. جرّب مجدداً بعد قليل.', download: 'تنزيل الصورة'
     },
     'nl-NL': {
       tagline: 'Kunstmatige intelligentie met de stem en aanwezigheid van Malek Al-Khayat',
@@ -279,7 +280,8 @@
       unsupported: 'Je browser ondersteunt geen directe spraakherkenning. Gebruik de tekstchat, of probeer Chrome op computer of telefoon.',
       holding: 'Een momentje alstublieft.', orbLabel: 'Onderbreken en spreken',
       attach: 'Foto bijvoegen om te analyseren', imageReady: 'Foto klaar om te analyseren — schrijf je vraag erover of verstuur direct',
-      removeImage: 'Verwijderen', analyzeDefault: 'Analyseer deze foto en leg uit wat erop staat.', imageSent: '📷 Foto'
+      removeImage: 'Verwijderen', analyzeDefault: 'Analyseer deze foto en leg uit wat erop staat.', imageSent: '📷 Foto',
+      drawing: '🎨 Ik teken nu voor je…', drawn: 'Alsjeblieft, hier is je afbeelding 🎨', drawFail: 'Sorry, de afbeelding maken lukte nu niet. Probeer het straks opnieuw.', download: 'Afbeelding downloaden'
     }
   };
   var callStateKey = 'listening';
@@ -419,6 +421,46 @@
       messagesEl.scrollTop = messagesEl.scrollHeight;
     }
     history.push({ role: 'user', content: message });
+    // توليد الصور: «ارسم…» أو «اصنع صورة…» يولّد صورة مجانية فوراً.
+    var drawMatch = !imageToSend && message.match(/^(?:ارسم|اصنع صورة|ولّد صورة|انشئ صورة|أنشئ صورة|teken|maak een afbeelding van|genereer een afbeelding van)\s*[:：]?\s*(.+)$/i);
+    if (drawMatch) {
+      sendBtn.disabled = true;
+      var drawing = document.createElement('div');
+      drawing.className = 'msg assistant';
+      drawing.textContent = T('drawing');
+      messagesEl.appendChild(drawing);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+      fetch('/api/generate-image', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: drawMatch[1] })
+      }).then(function (r) { return r.json(); }).then(function (d) {
+        drawing.remove();
+        if (d && d.ok && d.image) {
+          addMessage('assistant', T('drawn'));
+          var gen = document.createElement('img');
+          gen.className = 'sent-image';
+          gen.src = d.image;
+          gen.alt = drawMatch[1];
+          messagesEl.lastChild.insertBefore(gen, messagesEl.lastChild.firstChild);
+          var dl = document.createElement('a');
+          dl.href = d.image;
+          dl.download = 'mkk-ai-image.jpg';
+          dl.textContent = T('download');
+          dl.style.display = 'block';
+          dl.style.marginTop = '6px';
+          messagesEl.lastChild.appendChild(dl);
+          messagesEl.scrollTop = messagesEl.scrollHeight;
+          history.push({ role: 'assistant', content: T('drawn') });
+          saveVisit([{ role: 'user', content: message }, { role: 'assistant', content: '🎨 صورة مولّدة: ' + drawMatch[1] }]);
+        } else {
+          addMessage('assistant', (d && d.error && d.error !== 'image_gen_not_configured' && d.error !== 'image_gen_disabled') ? d.error : T('drawFail'));
+        }
+      }).catch(function () {
+        drawing.remove();
+        addMessage('assistant', T('drawFail'));
+      }).finally(function () { sendBtn.disabled = false; input.focus(); });
+      return;
+    }
     sendBtn.disabled = true;
     var thinking = document.createElement('div');
     thinking.className = 'msg assistant';
