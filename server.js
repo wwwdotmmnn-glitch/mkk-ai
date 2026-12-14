@@ -969,6 +969,29 @@ app.get('/api/public-settings', (req, res) => {
 });
 
 
+
+// GET /api/keep-alive
+// نبض مستقل داخل الموقع نفسه: Vercel يستدعيه يومياً (انظر vercel.json)
+// فيزور مواقع مالك وقواعد Supabase حتى لا تُوقَف الخطط المجانية لعدم
+// النشاط، دون تدخل بشري ودون اعتماد على Muse.
+app.get('/api/keep-alive', async (req, res) => {
+  const targets = [
+    'https://games-one-ashen.vercel.app/',
+    'https://mkk-services.vercel.app/',
+    'https://mkk-hub.vercel.app/',
+    'https://izwtutdmwcpilugjtmkz.supabase.co/auth/v1/health',
+    'https://dfifyheadwrgveamgmlj.supabase.co/auth/v1/health',
+  ];
+  const results = {};
+  await Promise.all(targets.map(async (u) => {
+    try {
+      const r = await fetch(u, { signal: AbortSignal.timeout(15000) });
+      results[u] = r.status;
+    } catch (e) { results[u] = 0; }
+  }));
+  res.json({ ok: true, at: new Date().toISOString(), results });
+});
+
 // POST /api/generate-image { prompt }
 // توليد صورة مجاني عبر Cloudflare Workers AI (FLUX.1 schnell)، نحو 170
 // صورة يومياً ضمن الحصة المجانية. المفاتيح في متغيرات البيئة فقط:

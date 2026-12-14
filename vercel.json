@@ -1,1 +1,1 @@
-{"builds":[{"src":"server.js","use":"@vercel/node"}],"routes":[{"dest":"/server.js","src":"/(.*)"}],"version":2}
+{"builds": [{"src": "server.js", "use": "@vercel/node"}], "routes": [{"dest": "/server.js", "src": "/(.*)"}], "version": 2, "crons": [{"path": "/api/keep-alive", "schedule": "17 8 * * *"}]}
