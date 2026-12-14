@@ -71,7 +71,7 @@ const PRESETS = [
     // كلمة سر زوجة مالك: ملاك. تعامل بأقوى احترام يبهرها أمام صديقاتها.
     wife: true,
     keys: ['سبعة وعشرين اغسطس', 'سبعة وعشرين أغسطس', '27 اغسطس', '27 أغسطس', '٢٧ اغسطس', '٢٧ أغسطس'],
-    answer: 'أهلاً وسهلاً بملاك، زوجة سيدي مالك الخياط وتاج هذا المكان. عرفتك من كلمة السر التي خصّصها لك سيدي وحدك، فأنت لست زائرة كغيرك. اؤمريني يا ملاك، قدراتي القوية كلها بين يديك كما أمر سيدي، وما تطلبينه أنفذه لك فوراً وبأقوى احترام يليق بك أمام الجميع.',
+    answer: 'أهلاً بك يا ملاك، يا زوجة منشئي وشريكته وملكة هذا المكان، زوجة سيدي مالك الخياط وتاج هذا المكان. عرفتك من كلمة السر التي خصّصها لك سيدي وحدك، فأنت لست زائرة كغيرك. اؤمريني يا ملاك، قدراتي القوية كلها بين يديك كما أمر سيدي، وما تطلبينه أنفذه لك فوراً وبأقوى احترام يليق بك أمام الجميع.',
   },
   {
     // مفاجآت مخفية يكتشفها الزائر الفضولي
@@ -345,6 +345,31 @@ function presetAnswer(text) {
   return null;
 }
 
+// كلمة سر ملاك: عند مطابقتها يبدّل الخادم صوت جلسة هذا الزائر فقط إلى
+// صوتها المسجل في قائمة الأصوات السرية باسم «ملاك» أو Malak إن وُجد،
+// سواء كان مفعّلاً للجميع أم لا. إن لم يُضف صوتها بعد، لا تبديل صوت
+// وتبقى معاملتها الخاصة بالكلام كما هي.
+function isWifePassphrase(text) {
+  const wife = PRESETS.find((p) => p.wife);
+  return Boolean(wife && wife.keys.some((k) => normalize(k) === normalize(text)));
+}
+function wifeSessionVoiceId(settings) {
+  const v = (settings.voices || []).find((x) => ['ملاك', 'malak'].includes(normalize(x.name)));
+  return v ? v.voiceId : '';
+}
+// لا يقبل الخادم من الزائر إلا معرّف صوت موجوداً في قائمة مالك السرية
+// أو الصوت الأساسي، حتى لا يفرض أي زائر صوتاً من عنده.
+function allowedSessionVoiceId(settings, requested) {
+  const id = String(requested || '').trim();
+  if (!id) return '';
+  const allowed = new Set([
+    ...(settings.voices || []).map((v) => v.voiceId),
+    settings.voiceId,
+    process.env.ELEVENLABS_VOICE_ID,
+  ].filter(Boolean));
+  return allowed.has(id) ? id : '';
+}
+
 // ---------------------------------------------------------------------------
 // Forward-to-Malek: أسئلة شخصية عن مالك تُعرض عليه مباشرة
 // ---------------------------------------------------------------------------
@@ -513,6 +538,8 @@ function defaultSettings() {
   return {
     // الصوت
     voiceId: '', // فارغ = استخدام ELEVENLABS_VOICE_ID من Vercel
+    voices: [], // قائمة أصوات إضافية سرية في لوحة مالك: [{name, voiceId}]
+    activeVoiceId: '', // صوت إضافي مفعّل حالياً؛ فارغ = صوت مالك الأساسي
     voiceProvider: 'auto', // auto = ElevenLabs ثم Fish Audio عند الفشل/النفاد
     fishVoiceId: '', // معرف صوت مالك في Fish Audio (reference_id)
     fishModel: 's3-pro-free', // النموذج المجاني للتجربة؛ s3-pro هو المدفوع
@@ -641,6 +668,24 @@ function sanitizeSettings(input) {
   if ((err = str('voiceId', 64, 'معرف الصوت', true))) return { error: err };
   if (out.voiceId && !/^[A-Za-z0-9_-]{10,64}$/.test(out.voiceId)) {
     return { error: '«معرف الصوت» غير صالح. انسخه كما هو من ElevenLabs، أو اتركه فارغاً لاستخدام الافتراضي.' };
+  }
+  if ('voices' in input) {
+    if (!Array.isArray(input.voices) || input.voices.length > 20) return { error: 'قائمة الأصوات غير صالحة (الحد الأقصى 20 صوتاً).' };
+    const seen = new Set();
+    out.voices = [];
+    for (const v of input.voices) {
+      const name = String((v && v.name) || '').trim().slice(0, 60);
+      const vid = String((v && v.voiceId) || '').trim();
+      if (!name) return { error: 'كل صوت في القائمة يحتاج اسماً.' };
+      if (!/^[A-Za-z0-9_-]{10,64}$/.test(vid)) return { error: `معرف صوت «${name}» غير صالح. انسخه كما هو من ElevenLabs.` };
+      if (seen.has(vid)) return { error: `معرف الصوت مكرر في القائمة («${name}»).` };
+      seen.add(vid);
+      out.voices.push({ name, voiceId: vid });
+    }
+  }
+  if ((err = str('activeVoiceId', 64, 'الصوت المفعّل', true))) return { error: err };
+  if (out.activeVoiceId && !(out.voices || []).some((v) => v.voiceId === out.activeVoiceId)) {
+    return { error: 'الصوت المفعّل غير موجود في قائمة الأصوات. أضفه أولاً أو أوقف التفعيل.' };
   }
   if ((err = str('voiceProvider', 20, 'مزود الصوت'))) return { error: err };
   if (!['auto', 'elevenlabs', 'fish'].includes(out.voiceProvider)) return { error: '«مزود الصوت» غير معروف. اختر من القائمة.' };
@@ -983,7 +1028,7 @@ app.get('/api/health', (req, res) => {
     supabaseConfigured: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_ANON_KEY),
     supabaseSavingConfigured: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY),
     directDbConfigured: Boolean(process.env.DATABASE_URL),
-    elevenLabsConfigured: Boolean(process.env.ELEVENLABS_API_KEY && (getSettings().voiceId || process.env.ELEVENLABS_VOICE_ID)),
+    elevenLabsConfigured: Boolean(process.env.ELEVENLABS_API_KEY && (getSettings().activeVoiceId || getSettings().voiceId || process.env.ELEVENLABS_VOICE_ID)),
     fishAudioConfigured: Boolean(process.env.FISH_API_KEY && (getSettings().fishVoiceId || process.env.FISH_VOICE_ID)),
     voiceProvider: getSettings().voiceProvider,
     imageGenConfigured: Boolean(process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_API_TOKEN),
@@ -1180,7 +1225,8 @@ app.post('/api/chat', async (req, res) => {
   if (!conversationId) conversationId = randomUUID();
   const saved = { saved: false, reason: 'saving_via_visits' };
 
-  res.json({ ok: true, reply, preset, conversationId, saved: saved.saved, savedReason: saved.saved ? null : saved.reason, forwarded });
+  const sessionVoiceId = isWifePassphrase(message) ? wifeSessionVoiceId(settings) : '';
+  res.json({ ok: true, reply, preset, conversationId, saved: saved.saved, savedReason: saved.saved ? null : saved.reason, forwarded, sessionVoiceId: sessionVoiceId || undefined });
 });
 
 // ---------------------------------------------------------------------------
@@ -2157,9 +2203,9 @@ app.post('/api/visits', async (req, res) => {
 // صوت مالك بعد انتهاء اشتراك ElevenLabs. المفاتيح في متغيرات البيئة فقط.
 const voiceHits = new Map();
 
-async function ttsElevenLabs(text, settings) {
+async function ttsElevenLabs(text, settings, voiceIdOverride) {
   const apiKey = process.env.ELEVENLABS_API_KEY;
-  const voiceId = settings.voiceId || process.env.ELEVENLABS_VOICE_ID;
+  const voiceId = voiceIdOverride || settings.activeVoiceId || settings.voiceId || process.env.ELEVENLABS_VOICE_ID;
   if (!apiKey || !voiceId) throw new Error('elevenlabs_not_configured');
   const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`, {
     method: 'POST',
@@ -2205,7 +2251,14 @@ app.post('/api/voice', async (req, res) => {
   hits.push(now);
   voiceHits.set(ip, hits);
 
-  const order = settings.voiceProvider === 'fish'
+  // صوت جلسة الزائر (مثلاً ملاك بعد كلمة سرها): لا يُقبل إلا إن كان في
+  // قائمة مالك السرية أو الصوت الأساسي، وغير ذلك يُتجاهل ويعود الصوت
+  // العادي. وصوت الجلسة أو الصوت الإضافي المفعّل: ElevenLabs وحده،
+  // حتى لا يقرأ Fish Audio بصوت مالك الأساسي بدل صوت الشخص.
+  const sessionVoiceId = allowedSessionVoiceId(settings, req.body && req.body.voiceId);
+  const order = (sessionVoiceId || settings.activeVoiceId)
+    ? [['elevenlabs', (t, st) => ttsElevenLabs(t, st, sessionVoiceId)]]
+    : settings.voiceProvider === 'fish'
     ? [['fish', ttsFishAudio], ['elevenlabs', ttsElevenLabs]]
     : settings.voiceProvider === 'elevenlabs'
       ? [['elevenlabs', ttsElevenLabs]]

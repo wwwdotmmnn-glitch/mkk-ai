@@ -331,7 +331,8 @@
   // تعريف كل حقل: المفتاح، العنوان، النوع، والخيارات إن وجدت.
   var SETTING_GROUPS = [
     { title: '🔊 الصوت', hint: 'معرف الصوت ونموذجه وحدود استخدامه', fields: [
-      { key: 'voiceId', label: 'معرف الصوت في ElevenLabs (اتركه فارغاً لاستخدام الافتراضي من Vercel)', type: 'text', dir: 'ltr' },
+      { key: 'voiceId', label: 'معرف صوتك الأساسي في ElevenLabs (اتركه فارغاً لاستخدام الافتراضي من Vercel)', type: 'text', dir: 'ltr' },
+      { key: 'voices', label: '🎙️ الأصوات (قائمة سرية لك فقط): أضف صوتاً بالاسم ومعرفه من ElevenLabs، وفعّله متى أردت فيتكلم به المساعد للزوار، وأوقفه فيعود صوتك الأساسي. لا يرى الزوار هذه القائمة. وإن سمّيت صوتاً «ملاك» فعندما تقول ملاك كلمة سرها يتحول صوت جلستها إليه مباشرة ولو لم يكن مفعّلاً للجميع.', type: 'voices' },
       { key: 'voiceProvider', label: 'مزود الصوت (تلقائي = ElevenLabs ثم Fish Audio المجاني عند الفشل أو نفاد الرصيد)', type: 'select', options: ['auto', 'elevenlabs', 'fish'] },
       { key: 'fishVoiceId', label: 'معرف صوت مالك في Fish Audio (reference_id — اتركه فارغاً لاستخدام FISH_VOICE_ID من Vercel)', type: 'text', dir: 'ltr' },
       { key: 'fishModel', label: 'نموذج Fish Audio (s3-pro-free هو المجاني للتجربة)', type: 'select', dir: 'ltr', options: ['s3-pro-free', 's3-pro', 's2.1-pro', 's2-pro', 's1'] },
@@ -408,7 +409,9 @@
     var anyDirty = false;
     SETTING_GROUPS.forEach(function (group, gi) {
       var dirty = group.fields.some(function (f) {
-        return String(current[f.key]) !== String(settingsSnapshot[f.key]);
+        return f.key === 'voices'
+          ? (JSON.stringify(current.voices) !== JSON.stringify(settingsSnapshot.voices) || current.activeVoiceId !== settingsSnapshot.activeVoiceId)
+          : String(current[f.key]) !== String(settingsSnapshot[f.key]);
       });
       if (dirty) anyDirty = true;
       var dot = $('acc-dot-' + gi);
@@ -417,7 +420,43 @@
     $('unsavedNote').classList.toggle('hidden', !anyDirty);
   }
 
+  var voicesState = { list: [], active: '' };
+  function renderVoicesBox() {
+    var box = $('voicesBox');
+    if (!box) return;
+    var rows = voicesState.list.map(function (v, i) {
+      var isActive = voicesState.active === v.voiceId;
+      return '<div class="preset-item"><div class="conv-name">' + esc(v.name) +
+        (isActive ? ' <span class="okm">✅ مفعّل الآن — الزوار يسمعونه</span>' : ' <span class="muted">متوقف</span>') + '</div>' +
+        '<div class="q-text" dir="ltr">' + esc(v.voiceId) + '</div>' +
+        (isActive
+          ? '<button type="button" class="ghost small" data-voice-stop="1">إيقاف والعودة لصوتي الأساسي</button> '
+          : '<button type="button" class="ghost small" data-voice-activate="' + i + '">تفعيل هذا الصوت</button> ') +
+        '<button type="button" class="danger small" data-voice-del="' + i + '">حذف من القائمة</button></div>';
+    }).join('');
+    box.innerHTML = (rows || '<p class="muted">لا أصوات إضافية بعد. صوتك الأساسي هو المستعمل.</p>') +
+      '<label for="voiceNewName">اسم الصوت الجديد</label>' +
+      '<input type="text" id="voiceNewName" placeholder="مثال: ملاك">' +
+      '<label for="voiceNewId">معرف الصوت من ElevenLabs (Stem-ID)</label>' +
+      '<input type="text" id="voiceNewId" dir="ltr" placeholder="الصق المعرف هنا">' +
+      '<button type="button" class="ghost small" id="voiceAddBtn">➕ إضافة إلى القائمة</button>' +
+      '<p class="muted">الإضافة والتفعيل والإيقاف تُحفظ بزر «حفظ الإعدادات» في الأسفل.</p>';
+    $('voiceAddBtn').addEventListener('click', function () {
+      var name = $('voiceNewName').value.trim();
+      var vid = $('voiceNewId').value.trim();
+      if (!name) { alert('اكتب اسم الصوت أولاً.'); return; }
+      if (!/^[A-Za-z0-9_-]{10,64}$/.test(vid)) { alert('معرف الصوت غير صالح. انسخه كما هو من ElevenLabs (Stem-ID kopiëren).'); return; }
+      if (voicesState.list.some(function (v) { return v.voiceId === vid; })) { alert('هذا المعرف موجود في القائمة أصلاً.'); return; }
+      voicesState.list.push({ name: name, voiceId: vid });
+      renderVoicesBox(); refreshDirtyState();
+    });
+  }
+
   function renderSettingsForm(settings) {
+    voicesState = {
+      list: Array.isArray(settings.voices) ? settings.voices.slice() : [],
+      active: settings.activeVoiceId || ''
+    };
     var html = SETTING_GROUPS.map(function (group, gi) {
       var fields = group.fields.map(function (f) {
         var id = 'set-' + f.key;
@@ -427,7 +466,9 @@
             '<label for="' + id + '">' + esc(f.label) + '</label></div>';
         }
         var control;
-        if (f.type === 'textarea') {
+        if (f.type === 'voices') {
+          return '<label>' + esc(f.label) + '</label><div id="voicesBox"></div>';
+        } else if (f.type === 'textarea') {
           control = '<textarea id="' + id + '"' + (f.dir ? ' dir="' + f.dir + '"' : '') + '>' + esc(v) + '</textarea>';
         } else if (f.type === 'select') {
           var opts = f.options.map(function (o) {
@@ -460,6 +501,7 @@
       '</div>';
     }).join('');
     $('settingsForm').innerHTML = html;
+    renderVoicesBox();
     settingsSnapshot = collectSettings();
     refreshDirtyState();
     // إعادة فتح الموضوع الذي كان مفتوحاً قبل إعادة التحميل (مثلاً بعد الاستعادة)
@@ -480,6 +522,8 @@
         else out[f.key] = el.value;
       });
     });
+    out.voices = voicesState.list;
+    out.activeVoiceId = voicesState.active;
     return out;
   }
 
@@ -492,6 +536,19 @@
   // الكتابة أو التبديل داخل الإعدادات يظهر تنبيه «غير محفوظة» فقط.
   $('settingsForm').addEventListener('input', refreshDirtyState);
   $('settingsForm').addEventListener('change', refreshDirtyState);
+  $('settingsForm').addEventListener('click', function (e) {
+    var t = e.target;
+    if (!t.getAttribute) return;
+    var act = t.getAttribute('data-voice-activate');
+    var del = t.getAttribute('data-voice-del');
+    if (act !== null) { voicesState.active = voicesState.list[Number(act)].voiceId; renderVoicesBox(); refreshDirtyState(); }
+    else if (t.getAttribute('data-voice-stop')) { voicesState.active = ''; renderVoicesBox(); refreshDirtyState(); }
+    else if (del !== null) {
+      var removed = voicesState.list.splice(Number(del), 1)[0];
+      if (removed && voicesState.active === removed.voiceId) voicesState.active = '';
+      renderVoicesBox(); refreshDirtyState();
+    }
+  });
 
   function settingsErrorText(body) {
     if (body && body.error === 'database_not_configured') return 'قاعدة البيانات المباشرة غير مفعّلة على الخادم، لذا لا يمكن الحفظ.';
