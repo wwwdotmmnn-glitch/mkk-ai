@@ -359,7 +359,7 @@ function wifeSessionVoiceId(settings) {
 }
 // حماية قوية لصوت ملاك: المعرّف الخام وحده لا يكفي أبداً، حتى لو عرفه
 // مهاجم. الخادم يصدر توكن جلسة موقّعاً HMAC فقط عند مطابقة كلمة سر ملاك
-// في نفس الجلسة، مرتبطاً بمعرّف صوتها وبانتهاء قصير (ساعتان). الواجهة
+// في نفس الجلسة، مرتبطاً بمعرّف صوتها وبانتهاء قصير (30 دقيقة، يُجدَّد مع كل رد صوتي ناجح ما دامت في جلستها). الواجهة
 // تحفظ التوكن وحده في sessionStorage، و/api/voice يرفض أي صوت إضافي
 // غير مفعّل للجميع دون توكن صالح، فيعود للصوت الأساسي. مفتاح التوقيع
 // مشتق من متغير بيئة موجود أصلاً ولا تُكشف قيمته لأحد؛ إن غابت كلها
@@ -373,7 +373,7 @@ function makeWifeVoiceToken(voiceId) {
   const key = voiceTokenKey();
   if (!key || !voiceId) return '';
   const payload = Buffer.from(JSON.stringify({
-    scope: 'wife-voice', v: voiceId, exp: Date.now() + 2 * 60 * 60 * 1000,
+    scope: 'wife-voice', v: voiceId, exp: Date.now() + 30 * 60 * 1000,
   })).toString('base64url');
   const sig = createHmac('sha256', key).update(payload).digest('base64url');
   return payload + '.' + sig;
@@ -2296,6 +2296,12 @@ app.post('/api/voice', async (req, res) => {
         res.setHeader('Content-Type', 'audio/mpeg');
         res.setHeader('Content-Length', buf.length);
         res.setHeader('X-Voice-Provider', name);
+        // تجديد ضمني: ما دامت ملاك في جلستها يمتد التوكن 30 دقيقة من
+        // آخر رد صوتي ناجح، وينتهي وحده بعد خروجها دون تجديد.
+        if (sessionVoiceId) {
+          const renewed = makeWifeVoiceToken(sessionVoiceId);
+          if (renewed) res.setHeader('X-Session-Voice-Token', renewed);
+        }
         return res.send(buf);
       }
       errors.push(`${name}_empty`);

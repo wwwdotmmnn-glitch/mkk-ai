@@ -535,10 +535,21 @@
   // صوت جلسة هذا الزائر فقط (يبدّله الخادم عند كلمة سر ملاك مثلاً):
   // يُحفظ في جلسة المتصفح ويُرسل مع طلبات الصوت، والخادم يتحقق منه.
   var sessionVoiceToken = '';
-  try {
-    sessionVoiceToken = sessionStorage.getItem('mkk_session_voice_token') || '';
-    sessionStorage.removeItem('mkk_session_voice_id');
-  } catch (e) {}
+  // صوت ملاك لهذه الجلسة فقط: أي بدء دردشة جديدة (تحميل الصفحة) يمسح
+  // أي توكن قديم، فلا يُستعاد صوتها أبداً دون قول كلمة سرها من جديد،
+  // ويرجع صوت مالك الأساسي فوراً.
+  function clearSessionVoice() {
+    sessionVoiceToken = '';
+    try {
+      sessionStorage.removeItem('mkk_session_voice_token');
+      sessionStorage.removeItem('mkk_session_voice_id');
+    } catch (e) {}
+  }
+  clearSessionVoice();
+  // مغادرة الصفحة أو إغلاقها ينهي صوتها مباشرة.
+  window.addEventListener('pagehide', clearSessionVoice);
+  // العودة للصفحة من ذاكرة المتصفح بعد مغادرتها: دردشة جديدة، بلا صوتها.
+  window.addEventListener('pageshow', function (e) { if (e.persisted) clearSessionVoice(); });
   function applySessionVoice(d) {
     if (d && d.sessionVoiceToken) {
       sessionVoiceToken = d.sessionVoiceToken;
@@ -577,7 +588,7 @@
     if (recognition) { try { recognition.stop(); } catch (e) {} listening = false; }
     if (voiceReady) {
       fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: text, voiceToken: sessionVoiceToken || undefined }) })
-        .then(function (r) { if (!r.ok) throw new Error('voice ' + r.status); return r.blob(); })
+        .then(function (r) { if (!r.ok) throw new Error('voice ' + r.status); var renewed = r.headers.get('X-Session-Voice-Token'); if (renewed) { sessionVoiceToken = renewed; try { sessionStorage.setItem('mkk_session_voice_token', renewed); } catch (e) {} } return r.blob(); })
         .then(function (blob) {
           // إن وصلت رسالة صوتية من مالك أثناء تجهيز رد المساعد، لا نشغّل
           // صوت المساعد فوقها — رسالة مالك تحل محل الذكاء الاصطناعي لحظتها.
@@ -723,6 +734,8 @@
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
     speaking = false; processingVoice = false; listening = false;
     if (timerId) clearInterval(timerId);
+    // إنهاء الدردشة الصوتية ينهي صوت ملاك مباشرة ويرجع صوت مالك.
+    clearSessionVoice();
     callOverlay.classList.remove('open');
   });
 
