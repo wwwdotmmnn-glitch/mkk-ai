@@ -357,17 +357,42 @@ function wifeSessionVoiceId(settings) {
   const v = (settings.voices || []).find((x) => ['ملاك', 'malak'].includes(normalize(x.name)));
   return v ? v.voiceId : '';
 }
-// لا يقبل الخادم من الزائر إلا معرّف صوت موجوداً في قائمة مالك السرية
-// أو الصوت الأساسي، حتى لا يفرض أي زائر صوتاً من عنده.
-function allowedSessionVoiceId(settings, requested) {
-  const id = String(requested || '').trim();
-  if (!id) return '';
-  const allowed = new Set([
-    ...(settings.voices || []).map((v) => v.voiceId),
-    settings.voiceId,
-    process.env.ELEVENLABS_VOICE_ID,
-  ].filter(Boolean));
-  return allowed.has(id) ? id : '';
+// حماية قوية لصوت ملاك: المعرّف الخام وحده لا يكفي أبداً، حتى لو عرفه
+// مهاجم. الخادم يصدر توكن جلسة موقّعاً HMAC فقط عند مطابقة كلمة سر ملاك
+// في نفس الجلسة، مرتبطاً بمعرّف صوتها وبانتهاء قصير (ساعتان). الواجهة
+// تحفظ التوكن وحده في sessionStorage، و/api/voice يرفض أي صوت إضافي
+// غير مفعّل للجميع دون توكن صالح، فيعود للصوت الأساسي. مفتاح التوقيع
+// مشتق من متغير بيئة موجود أصلاً ولا تُكشف قيمته لأحد؛ إن غابت كلها
+// لا يُصدر توكن أصلاً (إغلاق آمن).
+function voiceTokenKey() {
+  const base = process.env.ADMIN_PASSWORD || process.env.DATABASE_URL || process.env.ELEVENLABS_API_KEY || '';
+  if (!base) return '';
+  return createHash('sha256').update('mkk-wife-voice-token:' + base).digest('hex');
+}
+function makeWifeVoiceToken(voiceId) {
+  const key = voiceTokenKey();
+  if (!key || !voiceId) return '';
+  const payload = Buffer.from(JSON.stringify({
+    scope: 'wife-voice', v: voiceId, exp: Date.now() + 2 * 60 * 60 * 1000,
+  })).toString('base64url');
+  const sig = createHmac('sha256', key).update(payload).digest('base64url');
+  return payload + '.' + sig;
+}
+function voiceIdFromToken(settings, token) {
+  const key = voiceTokenKey();
+  const t = String(token || '').trim();
+  if (!key || !t || t.length > 512) return '';
+  const parts = t.split('.');
+  if (parts.length !== 2) return '';
+  const expected = createHmac('sha256', key).update(parts[0]).digest('base64url');
+  const a = Buffer.from(parts[1]); const b = Buffer.from(expected);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return '';
+  let data;
+  try { data = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')); } catch (e) { return ''; }
+  if (!data || data.scope !== 'wife-voice' || !Number.isFinite(data.exp) || data.exp < Date.now()) return '';
+  // الصوت يجب أن يبقى مسجلاً باسم ملاك في قائمة مالك السرية؛ حذفها من
+  // القائمة يبطل كل التوكنات القديمة فوراً.
+  return data.v && data.v === wifeSessionVoiceId(settings) ? data.v : '';
 }
 
 // ---------------------------------------------------------------------------
@@ -1225,8 +1250,8 @@ app.post('/api/chat', async (req, res) => {
   if (!conversationId) conversationId = randomUUID();
   const saved = { saved: false, reason: 'saving_via_visits' };
 
-  const sessionVoiceId = isWifePassphrase(message) ? wifeSessionVoiceId(settings) : '';
-  res.json({ ok: true, reply, preset, conversationId, saved: saved.saved, savedReason: saved.saved ? null : saved.reason, forwarded, sessionVoiceId: sessionVoiceId || undefined });
+  const sessionVoiceToken = isWifePassphrase(message) ? makeWifeVoiceToken(wifeSessionVoiceId(settings)) : '';
+  res.json({ ok: true, reply, preset, conversationId, saved: saved.saved, savedReason: saved.saved ? null : saved.reason, forwarded, sessionVoiceToken: sessionVoiceToken || undefined });
 });
 
 // ---------------------------------------------------------------------------
@@ -2251,11 +2276,11 @@ app.post('/api/voice', async (req, res) => {
   hits.push(now);
   voiceHits.set(ip, hits);
 
-  // صوت جلسة الزائر (مثلاً ملاك بعد كلمة سرها): لا يُقبل إلا إن كان في
-  // قائمة مالك السرية أو الصوت الأساسي، وغير ذلك يُتجاهل ويعود الصوت
-  // العادي. وصوت الجلسة أو الصوت الإضافي المفعّل: ElevenLabs وحده،
-  // حتى لا يقرأ Fish Audio بصوت مالك الأساسي بدل صوت الشخص.
-  const sessionVoiceId = allowedSessionVoiceId(settings, req.body && req.body.voiceId);
+  // صوت جلسة ملاك: توكن موقّع من الخادم فقط، أُصدر عند قول كلمة سرها.
+  // المعرّف الخام من الزائر يُتجاهل تماماً، ودون توكن صالح يعود الصوت
+  // الأساسي (أو المفعّل للجميع من اللوحة). صوت الجلسة أو الصوت
+  // الإضافي المفعّل: ElevenLabs وحده حتى لا يقرأ Fish بصوت آخر.
+  const sessionVoiceId = voiceIdFromToken(settings, req.body && req.body.voiceToken);
   const order = (sessionVoiceId || settings.activeVoiceId)
     ? [['elevenlabs', (t, st) => ttsElevenLabs(t, st, sessionVoiceId)]]
     : settings.voiceProvider === 'fish'

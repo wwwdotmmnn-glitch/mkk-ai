@@ -534,12 +534,15 @@
   var callTimerEl = document.getElementById('callTimer');
   // صوت جلسة هذا الزائر فقط (يبدّله الخادم عند كلمة سر ملاك مثلاً):
   // يُحفظ في جلسة المتصفح ويُرسل مع طلبات الصوت، والخادم يتحقق منه.
-  var sessionVoiceId = '';
-  try { sessionVoiceId = sessionStorage.getItem('mkk_session_voice_id') || ''; } catch (e) {}
+  var sessionVoiceToken = '';
+  try {
+    sessionVoiceToken = sessionStorage.getItem('mkk_session_voice_token') || '';
+    sessionStorage.removeItem('mkk_session_voice_id');
+  } catch (e) {}
   function applySessionVoice(d) {
-    if (d && d.sessionVoiceId) {
-      sessionVoiceId = d.sessionVoiceId;
-      try { sessionStorage.setItem('mkk_session_voice_id', sessionVoiceId); } catch (e) {}
+    if (d && d.sessionVoiceToken) {
+      sessionVoiceToken = d.sessionVoiceToken;
+      try { sessionStorage.setItem('mkk_session_voice_token', sessionVoiceToken); } catch (e) {}
     }
   }
   var recognition = null, muted = false, callSeconds = 0, timerId = null, speaking = false, processingVoice = false, listening = false, callActive = false, currentAudio = null;
@@ -573,7 +576,7 @@
     setCallStatus('speaking');
     if (recognition) { try { recognition.stop(); } catch (e) {} listening = false; }
     if (voiceReady) {
-      fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: text, voiceId: sessionVoiceId || undefined }) })
+      fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: text, voiceToken: sessionVoiceToken || undefined }) })
         .then(function (r) { if (!r.ok) throw new Error('voice ' + r.status); return r.blob(); })
         .then(function (blob) {
           // إن وصلت رسالة صوتية من مالك أثناء تجهيز رد المساعد، لا نشغّل
