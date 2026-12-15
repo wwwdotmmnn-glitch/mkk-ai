@@ -567,6 +567,10 @@ function getPgPool() {
 // فورية. إن غابت قاعدة البيانات، يعمل كل شيء بالقيم الافتراضية/البيئة.
 const DEFAULT_MALEK_INFO = 'فني تدفئة وصيانة يعمل بالغاز والمازوت، وفني تركيبات كهربائية وأعمال فنية وتقنية كهربائية وإلكترونية وربط، وصاحب شركة خاصة مسجلة، وموقعه التجاري Mkk Services أنشأه وطوّره بنفسه (https://mkk-services.vercel.app/)، وعنده موقع ألعاب «ألعاب مالك الخياط» (https://games-one-ashen.vercel.app/) وأشهر لعبة فيه «الدخيل»، وصمّم mkk Ai، وهو عمّ عبدالرحمن الخياط وكريم الخياط.';
 const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+// بحث Google grounding غير متاح مجاناً على نماذج Gemini 3.x، لكنه مجاني
+// على 2.5-flash-lite و2.5-flash حتى 500 طلب/يوم، فطلبات البحث فقط تذهب
+// إليهما، والأسئلة العادية تبقى على نموذج مالك المختار.
+const GEMINI_SEARCH_MODELS = ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
 const TTS_MODELS = ['eleven_multilingual_v2', 'eleven_flash_v2_5', 'eleven_turbo_v2_5', 'eleven_multilingual_v1', 'eleven_monolingual_v1'];
 const SPEECH_LANGUAGES = ['ar-SA', 'nl-NL', 'en-US', 'fr-FR'];
 
@@ -1047,10 +1051,10 @@ function needsWebSearch(text, history) {
   // أسعار متغيرة: عملات وذهب ونفط وعملات رقمية وأسهم، لا سعر خدمة محلية.
   if (has([
     / سعر (الدولار|اليورو|الذهب|النفط|البيتكوين|الفضه|الصرف) /,
-    / اسعار (اليوم|الذهب|النفط|العملات|الاسهم) /,
+    / اسعار (اليوم|الذهب|النفط|العملات|الاسهم|البورصه) /, / (سعر|اسعار) (سهم|اسهم) /, / بورصه (اليوم|الان|بلجيكا|بروكسل) /,
     / كم (يساوي|سعر) (الدولار|اليورو|البيتكوين) /, / سعر .* اليوم /, / كم يورو مقابل الدولار /,
     / (prijs|koers) van (goud|zilver|olie|bitcoin|de euro|de dollar|euro|dollar) /,
-    / wisselkoers /, / aandelenkoers /, / bitcoin ?(prijs|koers) /,
+    / wisselkoers /, / aandelenkoers /, / beurs (vandaag|nu|brussel) /, / bitcoin ?(prijs|koers) /,
   ])) return true;
 
   // نتائج رياضية حديثة.
@@ -1147,9 +1151,12 @@ async function geminiReply(history, text, settings, image) {
     if (withSearch) b.tools = [{ googleSearch: {} }];
     return b;
   };
-  // النموذج المختار في إعدادات مالك أولاً، ثم بقية النماذج المعروفة
-  // بالترتيب، لأن بعض النماذج القديمة لم تعد متاحة للمستخدمين الجدد.
-  const models = [settings.geminiModel, ...GEMINI_MODELS.filter((m) => m !== settings.geminiModel)];
+  // الأسئلة العادية: نموذج مالك المختار أولاً ثم بقية النماذج المعروفة.
+  // طلبات البحث فقط: نموذجا 2.5 المجانيان للبحث، لأن grounding على
+  // نماذج 3.x غير متاح في الخطة المجانية فلا يبحث فعلياً.
+  const models = useSearch
+    ? GEMINI_SEARCH_MODELS
+    : [settings.geminiModel, ...GEMINI_MODELS.filter((m) => m !== settings.geminiModel)];
   const attempt = async (model, withSearch) => {
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
       method: 'POST',
@@ -1176,26 +1183,546 @@ async function geminiReply(history, text, settings, image) {
     try {
       const r = await attempt(model, useSearch);
       if (r.reply) return r.reply;
-      // فشل طلب البحث لأي سبب (400 صيغة/دعم، 403، رد فارغ): ارجع فوراً
-      // لطلب عادي بالنموذج نفسه بدل حرق الحصة على كل النماذج بالخطأ نفسه،
-      // فإن فشل العادي أيضاً تابع للنموذج التالي.
-      if (useSearch) {
-        const f = await attempt(model, false);
-        if (f.reply) return f.reply;
-      }
     } catch (e) {
       console.log(`Gemini ${model} error: ${String(e && e.message ? e.message : e).slice(0, 200)}`);
-      if (useSearch) {
-        try {
-          const f = await attempt(model, false);
-          if (f.reply) return f.reply;
-        } catch (e2) {
-          console.log(`Gemini fallback error: ${String(e2 && e2.message ? e2.message : e2).slice(0, 200)}`);
-        }
-      }
+    }
+  }
+  if (useSearch) {
+    // فشل البحث على نموذجي 2.5 معاً: طلب عادي أخير بنموذج مالك الحالي
+    // بتعليمات عادية، فيجيب من معرفته بدل الاعتذار العام.
+    try {
+      const f = await attempt(settings.geminiModel, false);
+      if (f.reply) return f.reply;
+    } catch (e) {
+      console.log(`Gemini fallback error: ${String(e && e.message ? e.message : e).slice(0, 200)}`);
     }
   }
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// الطقس من Open-Meteo المجاني بلا مفتاح
+// ---------------------------------------------------------------------------
+// بحث Google grounding لا يعمل فعلياً على مفتاح/نموذج مالك المجاني،
+// فكان سؤال الطقس يرد بتحويل الزائر لتطبيق طقس. لذلك أسئلة الطقس
+// وحدها تُجاب هنا من Open-Meteo (geocoding + forecast، بلا مفتاح)،
+// ويبقى بحث جوجل لبقية الأسئلة الحديثة. مدينة الزائر إن ذكرها، وإلا
+// أوستند افتراضياً. مهلة قصيرة، وعند أي فشل رد آمن بلغة الزائر بدل
+// التحويل لتطبيق أو اختراع أرقام.
+const WEATHER_KNOWN_CITIES = [
+  // [أسماء مطبّعة للبحث, الاسم المعروض عربي, الاسم المعروض هولندي, lat, lon]
+  [['اوستند', 'oostende', 'ostend'], 'أوستند', 'Oostende', 51.2155, 2.927],
+  [['بروكسل', 'brussel', 'brussels', 'bruxelles'], 'بروكسل', 'Brussel', 50.8503, 4.3517],
+  [['غنت', 'gent', 'ghent'], 'غنت', 'Gent', 51.0543, 3.7174],
+  [['بروج', 'brugge', 'bruges'], 'بروج', 'Brugge', 51.2093, 3.2247],
+  [['انتويرب', 'انفيرس', 'antwerpen', 'antwerp'], 'أنتويرب', 'Antwerpen', 51.2194, 4.4025],
+  [['لييج', 'liege', 'luik'], 'لييج', 'Luik', 50.6326, 5.5797],
+  [['شارلروا', 'charleroi'], 'شارلروا', 'Charleroi', 50.4114, 4.4445],
+  [['نامور', 'namen', 'namur'], 'نامور', 'Namen', 50.4674, 4.8719],
+  [['لوفين', 'leuven'], 'لوفين', 'Leuven', 50.8798, 4.7005],
+  [['هاسلت', 'hasselt'], 'هاسلت', 'Hasselt', 50.9307, 5.3325],
+  [['كورتريك', 'kortrijk'], 'كورتريك', 'Kortrijk', 50.828, 3.2649],
+  [['ميخلين', 'mechelen'], 'ميخلين', 'Mechelen', 51.0259, 4.4776],
+  [['الست', 'aalst'], 'آلست', 'Aalst', 50.9378, 4.0359],
+  [['مونس', 'bergen', 'mons'], 'مونس', 'Bergen', 50.4542, 3.9523],
+  [['تورنهاوت', 'turnhout'], 'تورنهاوت', 'Turnhout', 51.3225, 4.9447],
+  [['روسلار', 'roeselare'], 'روسلار', 'Roeselare', 50.9465, 3.1229],
+  [['ايبر', 'ieper', 'ypres'], 'إيبر', 'Ieper', 50.8512, 2.8856],
+  [['ديكسمويد', 'diksmuide'], 'ديكسمويد', 'Diksmuide', 51.0333, 2.8667],
+  [['فورن', 'veurne'], 'فورن', 'Veurne', 51.0731, 2.6619],
+  [['نيوبورت', 'nieuwpoort'], 'نيوبورت', 'Nieuwpoort', 51.1314, 2.7519],
+  [['امستردام', 'amsterdam'], 'أمستردام', 'Amsterdam', 52.3676, 4.9041],
+  [['روتردام', 'rotterdam'], 'روتردام', 'Rotterdam', 51.9244, 4.4777],
+  [['باريس', 'parijs', 'paris'], 'باريس', 'Parijs', 48.8566, 2.3522],
+  [['لندن', 'londen', 'london'], 'لندن', 'Londen', 51.5074, -0.1278],
+  [['برلين', 'berlijn', 'berlin'], 'برلين', 'Berlijn', 52.52, 13.405],
+  [['دمشق', 'damascus'], 'دمشق', 'Damascus', 33.5138, 36.2765],
+  [['حلب', 'aleppo'], 'حلب', 'Aleppo', 36.2021, 37.1343],
+  [['بيروت', 'beiroet', 'beirut'], 'بيروت', 'Beiroet', 33.8938, 35.5016],
+  [['عمان', 'amman'], 'عمّان', 'Amman', 31.9454, 35.9284],
+  [['القاهره', 'cairo'], 'القاهرة', 'Caïro', 30.0444, 31.2357],
+  [['الرياض', 'riyad', 'riyadh'], 'الرياض', 'Riyad', 24.7136, 46.6753],
+  [['دبي', 'dubai'], 'دبي', 'Dubai', 25.2048, 55.2708],
+  [['اسطنبول', 'istanbul'], 'إسطنبول', 'Istanbul', 41.0082, 28.9784],
+];
+
+const WEATHER_WMO = {
+  0: ['سماء صافية', 'onbewolkt'], 1: ['صافٍ غالباً', 'overwegend zonnig'],
+  2: ['غائم جزئياً', 'half bewolkt'], 3: ['غائم', 'bewolkt'],
+  45: ['ضباب', 'mist'], 48: ['ضباب متجمد', 'aanvriezende mist'],
+  51: ['رذاذ خفيف', 'lichte motregen'], 53: ['رذاذ', 'motregen'],
+  55: ['رذاذ كثيف', 'dichte motregen'], 56: ['رذاذ متجمد خفيف', 'lichte aanvriezende motregen'],
+  57: ['رذاذ متجمد كثيف', 'dichte aanvriezende motregen'],
+  61: ['مطر خفيف', 'lichte regen'], 63: ['مطر', 'regen'], 65: ['مطر غزير', 'zware regen'],
+  66: ['مطر متجمد خفيف', 'lichte aanvriezende regen'], 67: ['مطر متجمد غزير', 'zware aanvriezende regen'],
+  71: ['ثلج خفيف', 'lichte sneeuw'], 73: ['ثلج', 'sneeuw'], 75: ['ثلج غزير', 'zware sneeuw'],
+  77: ['حبيبات ثلج', 'sneeuwkorrels'],
+  80: ['زخات مطر خفيفة', 'lichte regenbuien'], 81: ['زخات مطر', 'regenbuien'],
+  82: ['زخات مطر عنيفة', 'zware regenbuien'],
+  85: ['زخات ثلج خفيفة', 'lichte sneeuwbuien'], 86: ['زخات ثلج غزيرة', 'zware sneeuwbuien'],
+  95: ['عاصفة رعدية', 'onweer'], 96: ['عاصفة رعدية مع برد خفيف', 'onweer met lichte hagel'],
+  99: ['عاصفة رعدية مع برد غزير', 'onweer met zware hagel'],
+};
+
+function isWeatherQuestion(text, history) {
+  const t = normalizeForSearchCheck(text);
+  const has = (patterns) => patterns.some((re) => re.test(t));
+  if (has([
+    / (ال)?طقس /, / درجه الحراره /, / توقعات الطقس /, / هل (ستمطر|تمطر|سيثلج|يثلج) /,
+    / كم (درجه|الحراره) /, / الجو (اليوم|غدا|الان|بكره) /,
+    / (het )?weer (vandaag|morgen|nu|deze week|in|te|is het|wordt het) /,
+    / weersverwachting /, / gaat het (regenen|sneeuwen) /,
+    / temperatuur (vandaag|morgen|nu|in|te) /, / hoe warm is het /,
+  ])) return true;
+  // متابعة قصيرة بعد سؤال طقس: «وغداً؟» / «en morgen?»
+  const words = t.trim().split(' ').filter(Boolean);
+  if (words.length <= 5 && has([/ و?غدا /, / و?بكره /, / و?اليوم /, / morgen /, / vandaag /]) && Array.isArray(history)) {
+    const prevUser = [...history].reverse().find((m) => m && m.role !== 'assistant' && m.content);
+    if (prevUser && isWeatherQuestion(prevUser.content)) return true;
+  }
+  return false;
+}
+
+// مدينة مذكورة صراحة إن وُجدت: معروفة من الخريطة، أو مستخرجة بعد
+// «في»/«in» لتُبحث في geocoding. null = لم يذكر مدينة (أوستند افتراضياً).
+function extractWeatherCity(text) {
+  const t = normalizeForSearchCheck(text);
+  for (const [names, arName, nlName, lat, lon] of WEATHER_KNOWN_CITIES) {
+    if (names.some((n) => t.includes(' ' + n + ' ') || t.includes(' ' + n + '؟'))) {
+      return { arName, nlName, lat, lon };
+    }
+  }
+  const stop = new Set(['اليوم', 'غدا', 'بكره', 'الان', 'الاسبوع', 'بلجيكا', 'vandaag', 'morgen', 'nu', 'belgie', 'belgië', 'het', 'de']);
+  const mAr = t.match(/ (?:في|ب) ([^ ]+(?: [^ ]+)?) /);
+  const mNl = t.match(/ (?:in|te) ([a-zà-ÿ'-]+(?: [a-zà-ÿ'-]+)?) /);
+  const raw = (mAr && mAr[1]) || (mNl && mNl[1]) || '';
+  const city = raw.split(' ').filter((w) => w && !stop.has(w)).join(' ').trim();
+  // كلمة واحدة على الأقل بطول معقول، وليست كلمة طقس نفسها.
+  if (city.length >= 3 && !/طقس|حراره|weer|temperatuur/.test(city)) return { query: city };
+  return null;
+}
+
+const weatherCache = new Map(); // lat,lon -> { at, data } عشر دقائق
+
+async function fetchJsonTimeout(url, ms) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(ms) });
+  if (!res.ok) throw new Error('http ' + res.status);
+  return res.json();
+}
+
+// يرجع نص الرد إن كان السؤال طقساً (حتى عند الفشل، رد آمن)،
+// وnull إن لم يكن سؤال طقس أصلاً فيكمل المسار العادي.
+async function weatherReply(text, history) {
+  if (!isWeatherQuestion(text, history)) return null;
+  const ar = /[\u0600-\u06FF]/.test(String(text || ''));
+  const fail = ar
+    ? 'عذراً، لم أستطع جلب الطقس الآن. جرّب بعد قليل، أو اذكر اسم المدينة بوضوح.'
+    : 'Sorry, ik kon het weer nu niet ophalen. Probeer het straks opnieuw, of noem de stad duidelijk.';
+  try {
+    // متابعة «وغداً؟»: المدينة من سؤال الزائر السابق إن لم تُذكر الآن.
+    let city = extractWeatherCity(text);
+    if (!city && Array.isArray(history)) {
+      const prevUser = [...history].reverse().find((m) => m && m.role !== 'assistant' && m.content);
+      if (prevUser) city = extractWeatherCity(prevUser.content);
+    }
+    let place;
+    if (!city) {
+      const [, arName, nlName, lat, lon] = WEATHER_KNOWN_CITIES[0]; // أوستند
+      place = { arName, nlName, lat, lon };
+    } else if (city.lat !== undefined) {
+      place = city;
+    } else {
+      const geo = await fetchJsonTimeout(
+        'https://geocoding-api.open-meteo.com/v1/search?count=1&format=json&language=' + (ar ? 'ar' : 'nl')
+        + '&name=' + encodeURIComponent(city.query), 5000);
+      const hit = geo && Array.isArray(geo.results) && geo.results[0];
+      if (!hit) {
+        return ar
+          ? `لم أجد مدينة باسم «${city.query}». اكتب اسمها كما هو معروف، أو اسألني عن أوستند.`
+          : `Ik vond geen stad met de naam “${city.query}”. Schrijf de naam zoals hij bekend is, of vraag naar Oostende.`;
+      }
+      place = { arName: hit.name, nlName: hit.name, lat: hit.latitude, lon: hit.longitude };
+    }
+
+    const cacheKey = place.lat.toFixed(3) + ',' + place.lon.toFixed(3);
+    let data = null;
+    const cached = weatherCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < 10 * 60 * 1000) data = cached.data;
+    if (!data) {
+      data = await fetchJsonTimeout(
+        'https://api.open-meteo.com/v1/forecast?forecast_days=2&timezone=auto'
+        + '&current=temperature_2m,weather_code,wind_speed_10m'
+        + '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max'
+        + '&latitude=' + place.lat + '&longitude=' + place.lon, 6000);
+      weatherCache.set(cacheKey, { at: Date.now(), data });
+    }
+    const daily = data && data.daily;
+    if (!daily || !Array.isArray(daily.time) || !daily.time.length) return fail;
+
+    const t = normalizeForSearchCheck(text);
+    const tomorrow = / و?غدا | و?بكره | morgen /.test(t);
+    const idx = tomorrow && daily.time.length > 1 ? 1 : 0;
+    const desc = (code) => {
+      const d = WEATHER_WMO[code];
+      return d ? d[ar ? 0 : 1] : (ar ? 'طقس متغير' : 'wisselvallig weer');
+    };
+    const round = (v) => (v === null || v === undefined || Number.isNaN(Number(v)) ? null : Math.round(Number(v)));
+    const name = ar ? place.arName : place.nlName;
+    const max = round(daily.temperature_2m_max[idx]);
+    const min = round(daily.temperature_2m_min[idx]);
+    const rain = round(daily.precipitation_probability_max[idx]);
+    const windMax = round(daily.wind_speed_10m_max[idx]);
+    const dayDesc = desc(daily.weather_code[idx]);
+
+    if (ar) {
+      if (tomorrow) {
+        return `طقس غداً في ${name}: ${dayDesc}، الحرارة بين ${min} و${max} درجة، `
+          + `احتمال المطر ${rain === null ? 'غير مؤكد' : rain + '%'}، والرياح حتى ${windMax} كم/ساعة.\n\nالمصدر: Open-Meteo`;
+      }
+      const cur = data.current || {};
+      const now = round(cur.temperature_2m);
+      const windNow = round(cur.wind_speed_10m);
+      return `طقس اليوم في ${name}: الآن ${now} درجة و${desc(cur.weather_code)}، `
+        + `والحرارة اليوم بين ${min} و${max} درجة، احتمال المطر ${rain === null ? 'غير مؤكد' : rain + '%'}، `
+        + `والرياح الآن ${windNow} كم/ساعة وحتى ${windMax} كم/ساعة.\n\nالمصدر: Open-Meteo`;
+    }
+    if (tomorrow) {
+      return `Het weer morgen in ${name}: ${dayDesc}, tussen ${min} en ${max} graden, `
+        + `kans op regen ${rain === null ? 'onzeker' : rain + '%'}, wind tot ${windMax} km/u.\n\nBron: Open-Meteo`;
+    }
+    const cur = data.current || {};
+    return `Het weer vandaag in ${name}: nu ${round(cur.temperature_2m)} graden en ${desc(cur.weather_code)}, `
+      + `vandaag tussen ${min} en ${max} graden, kans op regen ${rain === null ? 'onzeker' : rain + '%'}, `
+      + `wind nu ${round(cur.wind_speed_10m)} km/u en tot ${windMax} km/u.\n\nBron: Open-Meteo`;
+  } catch (e) {
+    console.log('Weather (Open-Meteo) error: ' + String(e && e.message ? e.message : e).slice(0, 200));
+    return fail;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// الوقت والتاريخ فوراً من الخادم بتوقيت بروكسل، دون بحث ودون نموذج
+// ---------------------------------------------------------------------------
+function timeReply(text) {
+  const t = normalizeForSearchCheck(text);
+  const has = (patterns) => patterns.some((re) => re.test(t));
+  const asksTime = has([
+    / كم الساعه /, / الساعه كم /, / ما الوقت (الان)? /, / الوقت الان /,
+    / hoe laat is het /, / wat is de tijd /, / hoe laat /,
+  ]);
+  const asksDate = has([
+    / تاريخ اليوم /, / ما (هو )?تاريخ /, / اليوم كم (في الشهر)? /, / كم تاريخ اليوم /,
+    / اي يوم (نحن|اليوم|هو اليوم) /, / ما هو اليوم /, / اليوم ايه /,
+    / welke datum is het /, / wat is de datum /, / welke dag is het /,
+  ]);
+  if (!asksTime && !asksDate) return null;
+  const ar = /[\u0600-\u06FF]/.test(String(text || ''));
+  const now = new Date();
+  const datePart = new Intl.DateTimeFormat(ar ? 'ar-BE' : 'nl-BE', {
+    timeZone: 'Europe/Brussels', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
+  }).format(now);
+  const timePart = new Intl.DateTimeFormat(ar ? 'ar-BE' : 'nl-BE', {
+    timeZone: 'Europe/Brussels', hour: '2-digit', minute: '2-digit', hour12: false,
+  }).format(now);
+  if (ar) {
+    if (asksTime && asksDate) return `الآن في بروكسل الساعة ${timePart}، واليوم ${datePart}.`;
+    if (asksTime) return `الآن في بروكسل الساعة ${timePart}، واليوم ${datePart}.`;
+    return `اليوم ${datePart}، والساعة الآن في بروكسل ${timePart}.`;
+  }
+  if (asksTime && asksDate) return `Het is nu ${timePart} in Brussel, en vandaag is het ${datePart}.`;
+  if (asksTime) return `Het is nu ${timePart} in Brussel, en vandaag is het ${datePart}.`;
+  return `Vandaag is het ${datePart}, en het is nu ${timePart} in Brussel.`;
+}
+
+
+// ---------------------------------------------------------------------------
+// أخبار اليوم في بلجيكا من RSS مجاني بلا مفتاح (VRT NWS + RTBF)
+// ---------------------------------------------------------------------------
+// «ماذا حصل اليوم هنا؟» تُجاب بعناوين حديثة فعلية مع وقتها ومصدرها،
+// لا من ذاكرة النموذج. الهولندي يأخذ عناوين VRT كما هي، والعربي تُترجم
+// له العناوين بطلب Gemini قصير واحد، فإن فشل رجعنا للعناوين الأصلية.
+// مهلة قصيرة، ذاكرة خمس دقائق، ورجوع آمن عند أي فشل. يحترم مفتاح
+// بحث الإنترنت في لوحة مالك.
+const NEWS_FEEDS = [
+  { name: 'VRT NWS', url: 'https://www.vrt.be/vrtnws/nl.rss.articles.xml' },
+  { name: 'RTBF', url: 'https://rss.rtbf.be/article/rss/highlight_rtbfinfo_info-belgique.xml' },
+];
+let newsCache = { at: 0, items: null };
+
+function isNewsQuestion(text, history) {
+  const t = normalizeForSearchCheck(text);
+  const has = (patterns) => patterns.some((re) => re.test(t));
+  if (has([
+    / (اخر|احدث|اهم) (ال)?اخبار /, / اخبار (اليوم|الان|بلجيكا|هنا) /,
+    / ماذا (حصل|حدث) (اليوم|امس|الان)? ?(هنا|في بلجيكا)? /,
+    / شو صار (اليوم|امس|هنا) /, / ما (هي )?اخبار (اليوم|بلجيكا) /,
+    / الاحداث الجاريه /, / عناوين الاخبار /,
+    / (laatste|nieuwste|belangrijkste) nieuws /, / nieuws (vandaag|nu|uit belgie|in belgie) /,
+    / wat is er (vandaag|gisteren) gebeurd /, / wat gebeurde er (vandaag|hier) /,
+    / actueel nieuws /, / het nieuws van vandaag /,
+  ])) return true;
+  const words = t.trim().split(' ').filter(Boolean);
+  if (words.length <= 5 && has([/ و?اليوم /, / و?الان /, / vandaag /, / nu /]) && Array.isArray(history)) {
+    const prevUser = [...history].reverse().find((m) => m && m.role !== 'assistant' && m.content);
+    if (prevUser && isNewsQuestion(prevUser.content)) return true;
+  }
+  return false;
+}
+
+function decodeXmlEntities(str) {
+  return String(str || '')
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'")
+    .replace(/&#(\d+);/g, (m, n) => String.fromCodePoint(Number(n)))
+    .replace(/\s+/g, ' ').trim();
+}
+
+function parseRssItems(xml, source) {
+  const items = [];
+  const blocks = String(xml || '').match(/<item[\s>][\s\S]*?<\/item>/g) || [];
+  for (const block of blocks.slice(0, 15)) {
+    const titleM = block.match(/<title[^>]*>([\s\S]*?)<\/title>/);
+    const dateM = block.match(/<(?:pubDate|dc:date|published|updated)[^>]*>([\s\S]*?)<\/(?:pubDate|dc:date|published|updated)>/);
+    const title = decodeXmlEntities(titleM && titleM[1]);
+    if (!title || title.length < 8) continue;
+    const when = dateM ? Date.parse(decodeXmlEntities(dateM[1])) : NaN;
+    items.push({ title: title.slice(0, 180), source, when: Number.isNaN(when) ? null : when });
+  }
+  return items;
+}
+
+async function fetchNewsItems() {
+  if (newsCache.items && Date.now() - newsCache.at < 5 * 60 * 1000) return newsCache.items;
+  const results = await Promise.allSettled(NEWS_FEEDS.map(async (feed) => {
+    const res = await fetch(feed.url, {
+      headers: { 'User-Agent': 'mkkAi/1.0 (+https://mkk-ai.vercel.app)', Accept: 'application/rss+xml, application/xml, text/xml' },
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!res.ok) throw new Error(feed.name + ' http ' + res.status);
+    return parseRssItems(await res.text(), feed.name);
+  }));
+  let items = [];
+  for (const r of results) if (r.status === 'fulfilled') items = items.concat(r.value);
+  const seen = new Set();
+  items = items.filter((it) => {
+    const k = it.title.toLowerCase().slice(0, 80);
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+  items.sort((a, b) => (b.when || 0) - (a.when || 0));
+  items = items.slice(0, 6);
+  if (items.length) newsCache = { at: Date.now(), items };
+  return items;
+}
+
+async function newsReply(text, history, settings) {
+  if (!isNewsQuestion(text, history)) return null;
+  const ar = /[؀-ۿ]/.test(String(text || ''));
+  const fail = ar
+    ? 'عذراً، لم أستطع جلب أخبار اليوم الآن. جرّب بعد قليل.'
+    : 'Sorry, ik kon het nieuws van vandaag nu niet ophalen. Probeer het straks opnieuw.';
+  try {
+    const items = await fetchNewsItems();
+    if (!items.length) return fail;
+    const timeFmt = new Intl.DateTimeFormat(ar ? 'ar-BE' : 'nl-BE', {
+      timeZone: 'Europe/Brussels', hour: '2-digit', minute: '2-digit', hour12: false,
+    });
+    const lines = items.map((it) => `- ${it.title}${it.when ? ` (${timeFmt.format(new Date(it.when))})` : ''} [${it.source}]`);
+    const sources = [...new Set(items.map((it) => it.source))].join(ar ? ' و' : ' en ');
+    if (!ar) {
+      return `Het belangrijkste nieuws van vandaag in België:\n${lines.join('\n')}\n\nBron: ${sources}`;
+    }
+    // ترجمة العناوين للعربية بطلب قصير واحد، ورجوع للأصلية عند الفشل.
+    const translated = await geminiReply([], 'ترجم عناوين الأخبار البلجيكية التالية إلى عربية واضحة ومختصرة، سطراً لكل عنوان بنفس الترتيب مع إبقاء الوقت والمصدر بين قوسين كما هو، دون أي مقدمة أو شرح:\n' + lines.join('\n'), { ...settings, webSearchEnabled: false }, null);
+    if (translated && /[؀-ۿ]/.test(translated)) {
+      return `أهم أخبار اليوم في بلجيكا:\n${translated.trim()}\n\nالمصدر: ${sources}`;
+    }
+    return `أهم أخبار اليوم في بلجيكا:\n${lines.join('\n')}\n\nالمصدر: ${sources}`;
+  } catch (e) {
+    console.log('News (RSS) error: ' + String(e && e.message ? e.message : e).slice(0, 200));
+    return fail;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// أسعار الصرف والذهب مباشرة بلا مفتاح (Frankfurter/ECB + gold-api)
+// ---------------------------------------------------------------------------
+// مالك طلب أسعار البورصة وصرف الدولار واليورو وكل المعلومات عبر النت.
+// العملات تُجاب هنا من أسعار البنك المركزي الأوروبي المرجعية اليومية عبر
+// Frankfurter (بلا مفتاح)، والذهب والفضة من gold-api (بلا مفتاح) بالأونصة
+// مع التحويل لليورو والغرام. أما أسهم البورصة فلا مصدر مجاني موثوق بلا
+// مفتاح يغطيها، فتبقى على بحث جوجل في الرد التوليدي. ذاكرة قصيرة،
+// مهلة قصيرة، رجوع آمن، واحترام مفتاح بحث الإنترنت في لوحة مالك.
+const CURRENCIES = [
+  { code: 'EUR', ar: 'اليورو', nl: 'euro', names: ['يورو', 'euro', 'eur', '€'] },
+  { code: 'USD', ar: 'الدولار الأمريكي', nl: 'Amerikaanse dollar', names: ['دولار', 'dollar', 'usd', '$'] },
+  { code: 'GBP', ar: 'الجنيه الإسترليني', nl: 'Britse pond', names: ['جنيه استرليني', 'استرليني', 'britse pond', 'pond sterling', 'gbp', '£'] },
+  { code: 'CHF', ar: 'الفرنك السويسري', nl: 'Zwitserse frank', names: ['فرنك سويسري', 'zwitserse frank', 'chf'] },
+  { code: 'TRY', ar: 'الليرة التركية', nl: 'Turkse lira', names: ['ليره تركيه', 'ليرة تركية', 'turkse lira', 'try'] },
+  { code: 'AED', ar: 'الدرهم الإماراتي', nl: 'VAE-dirham', names: ['درهم اماراتي', 'aed'] },
+  { code: 'SAR', ar: 'الريال السعودي', nl: 'Saoedi-rial', names: ['ريال سعودي', 'sar'] },
+  { code: 'MAD', ar: 'الدرهم المغربي', nl: 'Marokkaanse dirham', names: ['درهم مغربي', 'marokkaanse dirham', 'mad'] },
+  { code: 'DZD', ar: 'الدينار الجزائري', nl: 'Algerijnse dinar', names: ['دينار جزائري', 'algerijnse dinar', 'dzd'] },
+  { code: 'EGP', ar: 'الجنيه المصري', nl: 'Egyptische pond', names: ['جنيه مصري', 'egyptische pond', 'egp'] },
+  { code: 'SYP', ar: 'الليرة السورية', nl: 'Syrische pond', names: ['ليره سوريه', 'ليرة سورية', 'syrische pond', 'syp'] },
+  { code: 'LBP', ar: 'الليرة اللبنانية', nl: 'Libanese pond', names: ['ليره لبنانيه', 'ليرة لبنانية', 'libanese pond', 'lbp'] },
+  { code: 'JOD', ar: 'الدينار الأردني', nl: 'Jordaanse dinar', names: ['دينار اردني', 'jordaanse dinar', 'jod'] },
+  { code: 'KWD', ar: 'الدينار الكويتي', nl: 'Koeweitse dinar', names: ['دينار كويتي', 'koeweitse dinar', 'kwd'] },
+  { code: 'QAR', ar: 'الريال القطري', nl: 'Qatarese rial', names: ['ريال قطري', 'qar'] },
+  { code: 'CAD', ar: 'الدولار الكندي', nl: 'Canadese dollar', names: ['دولار كندي', 'canadese dollar', 'cad'] },
+  { code: 'AUD', ar: 'الدولار الأسترالي', nl: 'Australische dollar', names: ['دولار استرالي', 'australische dollar', 'aud'] },
+  { code: 'JPY', ar: 'الين الياباني', nl: 'Japanse yen', names: ['ين ياباني', 'japanse yen', 'jpy'] },
+  { code: 'CNY', ar: 'اليوان الصيني', nl: 'Chinese yuan', names: ['يوان صيني', 'chinese yuan', 'cny'] },
+];
+let fxCache = { at: 0, date: null, rates: null }; // rates مقابل يورو واحد
+const metalCache = new Map(); // XAU/XAG -> { at, priceUsd, updatedAt }
+
+async function fetchFxRates() {
+  if (fxCache.rates && Date.now() - fxCache.at < 30 * 60 * 1000) return fxCache;
+  const symbols = CURRENCIES.map((c) => c.code).filter((c) => c !== 'EUR').join(',');
+  const data = await fetchJsonTimeout(`https://api.frankfurter.dev/v1/latest?base=EUR&symbols=${symbols}`, 6000);
+  if (!data || !data.rates || !data.rates.USD) throw new Error('fx empty');
+  const rates = { EUR: 1, ...data.rates };
+  // العملات العربية ونحوها ليست عند البنك المركزي الأوروبي، فتُكمل من
+  // ExchangeRate-API المجاني بلا مفتاح، ويُذكر مصدرها عند استعمالها.
+  const supplemented = new Set();
+  let supDate = null;
+  if (CURRENCIES.some((c) => !(c.code in rates))) {
+    try {
+      const extra = await fetchJsonTimeout('https://open.er-api.com/v6/latest/EUR', 6000);
+      if (extra && extra.rates) {
+        for (const c of CURRENCIES) {
+          if (!(c.code in rates) && extra.rates[c.code]) {
+            rates[c.code] = extra.rates[c.code];
+            supplemented.add(c.code);
+          }
+        }
+        supDate = extra.time_last_update_utc ? String(extra.time_last_update_utc).slice(0, 16) : null;
+      }
+    } catch (e) { /* تبقى العملات الأساسية وحدها */ }
+  }
+  fxCache = { at: Date.now(), date: data.date || null, rates, supplemented, supDate };
+  return fxCache;
+}
+
+async function fetchMetal(symbol) {
+  const cached = metalCache.get(symbol);
+  if (cached && Date.now() - cached.at < 10 * 60 * 1000) return cached;
+  const data = await fetchJsonTimeout(`https://api.gold-api.com/price/${symbol}`, 6000);
+  const price = data && Number(data.price);
+  if (!price || !(price > 0)) throw new Error('metal empty');
+  const entry = { at: Date.now(), priceUsd: price, updatedAt: data.updatedAt || null };
+  metalCache.set(symbol, entry);
+  return entry;
+}
+
+function mentionedCurrencies(t) {
+  const found = [];
+  for (const cur of CURRENCIES) {
+    let pos = -1;
+    for (const name of cur.names) {
+      // «الدولار» و«باليورو» و«لليورو»: أل التعريف والباء واللام ملتصقة.
+      const clean = normalizeForSearchCheck(name).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const m = name.length === 1
+        ? null
+        : t.match(new RegExp(' (?:و|ب|ل)?(?:ال)?' + clean.split(' ').join(' (?:ال)?') + ' '));
+      const j = m ? m.index : (name.length === 1 ? t.indexOf(name) : -1);
+      if (j >= 0 && (pos < 0 || j < pos)) pos = j;
+    }
+    if (pos >= 0) found.push({ ...cur, pos });
+  }
+  return found.sort((a, b) => a.pos - b.pos);
+}
+
+function fmtNum(n, ar) {
+  const abs = Math.abs(n);
+  const digits = abs >= 100 ? 2 : abs >= 1 ? 4 : 6;
+  return Number(n.toFixed(digits)).toLocaleString(ar ? 'ar-BE' : 'nl-BE', { maximumFractionDigits: digits });
+}
+
+async function ratesReply(text, history) {
+  const raw = String(text || '');
+  const t = normalizeForSearchCheck(raw);
+  const ar = /[؀-ۿ]/.test(raw);
+  const has = (patterns) => patterns.some((re) => re.test(t));
+  const isGold = has([/ (سعر|اسعار) (ال)?ذهب /, / ذهب (اليوم|الان) /, / غرام (ال)?ذهب /, / عيار (24|21|18) /, / (goudprijs|prijs van goud|koers van goud) /, / gram goud /]);
+  const isSilver = has([/ (سعر|اسعار) (ال)?فضه /, / (zilverprijs|prijs van zilver) /]);
+  const curs = mentionedCurrencies(t);
+  const isFx = curs.length > 0 && has([
+    / سعر /, / اسعار /, / صرف /, / يساوي /, / مقابل /, / كم /, / حوّل|حول /, / تحويل /,
+    / koers /, / wisselkoers /, / prijs /, / hoeveel /, / omrekenen /, / waard /,
+  ]) || has([/ سعر الصرف /, / اسعار (ال)?عملات /, / wisselkoers /, / valutakoersen? /]);
+  // أسهم البورصة لا مصدر مجاني موثوق بلا مفتاح: اتركها لبحث جوجل.
+  if (!isGold && !isSilver && !isFx) return null;
+  const fail = ar
+    ? 'عذراً، لم أستطع جلب الأسعار الآن. جرّب بعد قليل.'
+    : 'Sorry, ik kon de koersen nu niet ophalen. Probeer het straks opnieuw.';
+  try {
+    const fx = await fetchFxRates();
+    const dateLine = fx.date ? (ar ? `بتاريخ ${fx.date}` : `van ${fx.date}`) : '';
+    if (isGold || isSilver) {
+      const symbol = isGold ? 'XAU' : 'XAG';
+      const metal = await fetchMetal(symbol);
+      const usdPerEur = fx.rates.USD;
+      const eurOz = metal.priceUsd / usdPerEur;
+      const eurGram = eurOz / 31.1034768;
+      const name = isGold ? (ar ? 'الذهب' : 'goud') : (ar ? 'الفضة' : 'zilver');
+      const karatM = t.match(/ عيار (24|21|18) /);
+      const karat = karatM ? Number(karatM[1]) : 24;
+      const gram = eurGram * (karat / 24);
+      const when = metal.updatedAt
+        ? new Intl.DateTimeFormat(ar ? 'ar-BE' : 'nl-BE', { timeZone: 'Europe/Brussels', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(metal.updatedAt))
+        : '';
+      if (ar) {
+        return `سعر ${name} الآن: الأونصة ${fmtNum(eurOz, true)} يورو (${fmtNum(metal.priceUsd, true)} دولار)، `
+          + `وغرام عيار ${karat} نحو ${fmtNum(gram, true)} يورو.`
+          + `${when ? ` آخر تحديث ${when} بتوقيت بروكسل.` : ''}\n\nالمصدر: gold-api وسعر صرف البنك المركزي الأوروبي ${dateLine}`;
+      }
+      return `De ${name}prijs nu: ${fmtNum(eurOz, false)} euro per troy ounce (${fmtNum(metal.priceUsd, false)} dollar), `
+        + `en een gram ${karat} karaat ongeveer ${fmtNum(gram, false)} euro.`
+        + `${when ? ` Laatste update ${when} Brusselse tijd.` : ''}\n\nBron: gold-api en ECB-wisselkoers ${dateLine}`;
+    }
+    if (curs.some((c) => !(fx.rates[c.code] > 0))) return fail;
+    // مبلغ مذكور بالأرقام الغربية أو العربية المشرقية.
+    const amountRaw = raw.replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
+    const amountM = amountRaw.match(/(\d+(?:[.,]\d+)?)/);
+    const amount = amountM ? parseFloat(amountM[1].replace(',', '.')) : 1;
+    const rate = (from, to) => fx.rates[to] / fx.rates[from];
+    const sourceFor = (codes) => codes.some((c) => fx.supplemented && fx.supplemented.has(c))
+      ? (ar ? `ExchangeRate-API${fx.supDate ? ' بتاريخ ' + fx.supDate : ''}` : `ExchangeRate-API${fx.supDate ? ' van ' + fx.supDate : ''}`)
+      : (ar ? `البنك المركزي الأوروبي عبر Frankfurter ${dateLine}` : `Europese Centrale Bank via Frankfurter ${dateLine}`);
+    const nameOf = (c) => (ar ? c.ar : c.nl);
+    if (curs.length >= 2) {
+      const [from, to] = curs;
+      const r = rate(from.code, to.code);
+      return ar
+        ? `${fmtNum(amount, true)} ${nameOf(from)} = ${fmtNum(amount * r, true)} ${nameOf(to)}، `
+          + `وسعر الصرف: 1 ${nameOf(from)} = ${fmtNum(r, true)} ${nameOf(to)}.\n\nالمصدر: ${sourceFor([from.code, to.code])}`
+        : `${fmtNum(amount, false)} ${nameOf(from)} = ${fmtNum(amount * r, false)} ${nameOf(to)}, `
+          + `wisselkoers: 1 ${nameOf(from)} = ${fmtNum(r, false)} ${nameOf(to)}.\n\nBron: ${sourceFor([from.code, to.code])}`;
+    }
+    if (curs.length === 1 && curs[0].code !== 'EUR') {
+      const c = curs[0];
+      const eur = CURRENCIES[0];
+      return ar
+        ? `سعر الصرف ${dateLine}: 1 يورو = ${fmtNum(rate('EUR', c.code), true)} ${nameOf(c)}، `
+          + `و1 ${nameOf(c)} = ${fmtNum(rate(c.code, 'EUR'), true)} يورو.\n\nالمصدر: ${sourceFor([c.code])}`
+        : `Wisselkoers ${dateLine}: 1 euro = ${fmtNum(rate('EUR', c.code), false)} ${nameOf(c)}, `
+          + `en 1 ${nameOf(c)} = ${fmtNum(rate(c.code, 'EUR'), false)} euro.\n\nBron: ${sourceFor([c.code])}`;
+    }
+    // سؤال صرف عام: أهم العملات مقابل اليورو.
+    const main = ['USD', 'GBP', 'CHF', 'TRY'].map((code) => CURRENCIES.find((c) => c.code === code));
+    const lines = main.map((c) => `- 1 ${ar ? 'يورو' : 'euro'} = ${fmtNum(rate('EUR', c.code), ar)} ${nameOf(c)}`);
+    return ar
+      ? `أسعار الصرف المرجعية ${dateLine}:\n${lines.join('\n')}\n\nالمصدر: البنك المركزي الأوروبي عبر Frankfurter`
+      : `Referentiewisselkoersen ${dateLine}:\n${lines.join('\n')}\n\nBron: Europese Centrale Bank via Frankfurter`;
+  } catch (e) {
+    console.log('Rates error: ' + String(e && e.message ? e.message : e).slice(0, 200));
+    return fail;
+  }
 }
 
 async function generativeReply(history, text, settings, image) {
@@ -1422,6 +1949,21 @@ app.post('/api/chat', async (req, res) => {
   if (!reply) {
     reply = image ? null : presetAnswer(message);
     preset = Boolean(reply);
+  }
+  // الوقت والتاريخ فوراً من الخادم، دون بحث ودون نموذج.
+  if (!reply && !image) reply = timeReply(message);
+  // الطقس من Open-Meteo قبل التوليدي والبحث، مصدر مباشر أسرع وأدق.
+  // يحترم مفتاح بحث الإنترنت في لوحة مالك.
+  if (!reply && !image && settings.webSearchEnabled !== false) {
+    reply = await weatherReply(message, history);
+  }
+  // أخبار اليوم في بلجيكا من RSS قبل التوليدي، بعناوين حديثة ومصدرها.
+  if (!reply && !image && settings.webSearchEnabled !== false) {
+    reply = await newsReply(message, history, settings);
+  }
+  // أسعار الصرف والذهب مباشرة بلا مفتاح قبل التوليدي.
+  if (!reply && !image && settings.webSearchEnabled !== false) {
+    reply = await ratesReply(message, history);
   }
   if (!reply) {
     reply = await generativeReply(history, message, settings, image);

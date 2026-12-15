@@ -330,15 +330,18 @@
   var editingPresetId = null;
   // تعريف كل حقل: المفتاح، العنوان، النوع، والخيارات إن وجدت.
   var SETTING_GROUPS = [
+    { title: '🎛️ تشغيل وإيقاف المزايا', hint: 'كل أزرار التشغيل والإيقاف في مكان واحد، وكل زر مستقل عن غيره', fields: [
+      { key: 'webSearchEnabled', label: '🌐 المعلومات الحديثة وبحث الإنترنت (طقس، أخبار، أسعار صرف وذهب، ساعة، وبورصة ونتائج عند الحاجة)', type: 'checkbox', hint: 'شغّال افتراضياً. الأسئلة العادية تُجاب دون بحث حتى لا تُستهلك الحصة المجانية. أوقفه متى أردت فيتوقف الطقس والأخبار والأسعار والبحث معاً.' },
+      { key: 'fillerEnabled', label: 'عبارات ملء الانتظار في الدردشة الصوتية', type: 'checkbox', hint: 'ينطق المساعد فوراً عبارة قصيرة تناسب كلام الزائر أثناء تجهيز الرد، حتى لا يشعر بانتظار. تستهلك طلب صوت إضافياً قصيراً كل مرة.' },
+      { key: 'imageGenEnabled', label: 'توليد الصور المجاني (Cloudflare)', type: 'checkbox', hint: 'الزائر يكتب «ارسم…» فيولّد صورة. يحتاج CLOUDFLARE_ACCOUNT_ID وCLOUDFLARE_API_TOKEN في Vercel.' },
+      { key: 'clonedVoiceEnabled', label: 'الصوت المستنسخ مفعّل (إن أوقفته، تُقرأ الردود بصوت جهاز الزائر)', type: 'checkbox' },
+    ]},
     { title: '🔊 الصوت', hint: 'معرف الصوت ونموذجه وحدود استخدامه', fields: [
       { key: 'voiceId', label: 'معرف صوتك الأساسي في ElevenLabs (اتركه فارغاً لاستخدام الافتراضي من Vercel)', type: 'text', dir: 'ltr' },
       { key: 'voices', label: '🎙️ الأصوات (قائمة سرية لك فقط): أضف صوتاً بالاسم ومعرفه من ElevenLabs، وفعّله متى أردت فيتكلم به المساعد للزوار، وأوقفه فيعود صوتك الأساسي. لا يرى الزوار هذه القائمة. وإن سمّيت صوتاً «ملاك» فعندما تقول ملاك كلمة سرها يتحول صوت جلستها إليه مباشرة ولو لم يكن مفعّلاً للجميع.', type: 'voices' },
       { key: 'voiceProvider', label: 'مزود الصوت (تلقائي = ElevenLabs ثم Fish Audio المجاني عند الفشل أو نفاد الرصيد)', type: 'select', options: ['auto', 'elevenlabs', 'fish'] },
       { key: 'fishVoiceId', label: 'معرف صوت مالك في Fish Audio (reference_id — اتركه فارغاً لاستخدام FISH_VOICE_ID من Vercel)', type: 'text', dir: 'ltr' },
       { key: 'fishModel', label: 'نموذج Fish Audio (s3-pro-free هو المجاني للتجربة)', type: 'select', dir: 'ltr', options: ['s3-pro-free', 's3-pro', 's2.1-pro', 's2-pro', 's1'] },
-      { key: 'imageGenEnabled', label: 'توليد الصور المجاني (Cloudflare)', type: 'checkbox', hint: 'الزائر يكتب «ارسم…» فيولّد صورة. يحتاج CLOUDFLARE_ACCOUNT_ID وCLOUDFLARE_API_TOKEN في Vercel.' },
-      { key: 'fillerEnabled', label: 'عبارات ملء الانتظار في الدردشة الصوتية', type: 'checkbox', hint: 'ينطق المساعد فوراً عبارة قصيرة تناسب كلام الزائر أثناء تجهيز الرد، حتى لا يشعر بانتظار. تستهلك طلب صوت إضافياً قصيراً كل مرة.' },
-      { key: 'clonedVoiceEnabled', label: 'الصوت المستنسخ مفعّل (إن أوقفته، تُقرأ الردود بصوت جهاز الزائر)', type: 'checkbox' },
       { key: 'ttsModel', label: 'نموذج الصوت', type: 'select', dir: 'ltr', options: ['eleven_multilingual_v2', 'eleven_flash_v2_5', 'eleven_turbo_v2_5', 'eleven_multilingual_v1', 'eleven_monolingual_v1'] },
       { key: 'voiceRatePerMinute', label: 'حد طلبات الصوت في الدقيقة لكل زائر', type: 'number', min: 1, max: 120 },
       { key: 'voiceTextMaxChars', label: 'أقصى طول للنص المنطوق (حرف) — الأطول يستهلك رصيداً أكثر', type: 'number', min: 100, max: 5000 },
@@ -359,7 +362,6 @@
       { key: 'consentText', label: 'نص الموافقة قبل الدردشة الصوتية', type: 'textarea' }
     ]},
     { title: '🤖 الذكاء الاصطناعي', hint: 'النموذج وطول الردود ورسائل الاعتذار', fields: [
-      { key: 'webSearchEnabled', label: '🌐 بحث الإنترنت عند الحاجة (شغّال افتراضياً)', type: 'checkbox', hint: 'يبحث المساعد في Google فقط إذا احتاج السؤال معلومة حديثة: طقس اليوم، أخبار، أسعار، نتائج، تاريخ أو وقت حالي. الأسئلة العادية تُجاب دون بحث حتى لا تُستهلك الحصة المجانية. أوقفه متى أردت.' },
       { key: 'geminiModel', label: 'نموذج Gemini (يُجرَّب أولاً، ثم بقية النماذج عند الحاجة)', type: 'select', dir: 'ltr', options: ['gemini-3.5-flash-lite', 'gemini-3-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'] },
       { key: 'openaiModel', label: 'نموذج OpenAI الاحتياطي (إن وُجد مفتاحه في Vercel)', type: 'text', dir: 'ltr' },
       { key: 'temperature', label: 'حرارة الردود — الإبداع (0 دقيق، 2 مبدع جداً)', type: 'number', min: 0, max: 2, step: 0.1 },
