@@ -227,7 +227,8 @@
     longReplyThreshold: 800,
     funnyLineAr: 'العفو منك يا أخي، هذا كلام كثير، تعبت من الكلام! شرحت لك هذا الشيء، والباقي اقرأه أنت شوي، لأنك بتتعبني.',
     funnyLineNl: 'Sorry hoor, dit is wel heel veel tekst, ik ben moe van het praten! Ik heb je dit uitgelegd, lees de rest zelf even, want je maakt me moe.',
-    historyMessages: 10
+    historyMessages: 10,
+    fillerEnabled: true
   };
   var elevenLabsReady = false;
   var voiceReady = false;
@@ -577,7 +578,90 @@
     return cut.trim() + ' ' + funny;
   }
 
+
+  // عبارات ملء الانتظار: ما إن ينتهي الزائر من الكلام ينطق المساعد فوراً
+  // عبارة قصيرة بينما يُجهَّز الرد الحقيقي في الخلفية، فلا يشعر الزائر
+  // بصمت أو انتظار. تُقطع فور وصول الرد. القاعدة الصارمة بطلب مالك:
+  // لا تعارض نهائياً مع كلام الزائر، فالعبارات العامة محايدة آمنة دائماً
+  // (لا «سؤال جميل» ولا افتراض لما قاله)، والعبارة الخاصة لا تُستعمل إلا
+  // عند يقين عالٍ بطلب صريح واضح، وإلا رجعنا للعامة المحايدة.
+  var fillerAudio = null, lastFillers = [], fillerSeq = 0;
+  var FILLERS = {
+    ar: {
+      greeting: ['أهلاً بك، لحظة واحدة.', 'يا هلا، ثواني بس.', 'أهلاً وسهلاً، أنا معك.', 'مرحباً بك، لحظة وأرجع لك.', 'يا هلا بك، تمام، ثواني.', 'أهلاً، معك معك، لحظة.'],
+      how: ['لحظة واحدة، أرتبها لك.', 'تمام، ثواني وأشرح لك.', 'دعني أشوف، لحظة.', 'طيب، لحظة وأوضحها لك.', 'ثواني بس، أجهزها لك.', 'أنا معك، لحظة واحدة.'],
+      price: ['لحظة، دعني أتحقق لك.', 'تمام، ثواني وأشوف لك.', 'دعني أتأكد، لحظة واحدة.', 'طيب، لحظة وأرجع لك.', 'ثواني بس، أشوف التفاصيل.', 'أنا معك، لحظة.'],
+      joke: ['لحظة واحدة، استعد.', 'تمام، ثواني بس.', 'طيب، لحظة وأقولها لك.', 'أنا معك، ثواني.', 'دعني أشوف، لحظة.', 'حاضر، لحظة واحدة.'],
+      image: ['لحظة، أجهزها لك.', 'تمام، ثواني بس.', 'طيب، لحظة واحدة.', 'أنا معك، أرتبها لك.', 'ثواني، وأرجع لك.', 'حاضر، لحظة.'],
+      malek: ['لحظة واحدة، وأخبرك.', 'تمام، ثواني بس.', 'دعني أشوف، لحظة.', 'طيب، لحظة وأرجع لك.', 'أنا معك، ثواني.', 'حاضر، لحظة واحدة.'],
+      question: ['سؤال جميل جداً، خليني أشوف.', 'سؤال حلو، لحظة وأجاوبك.', 'ممم، سؤال مهم، دعني أتأكد.', 'سؤال جميل، ثواني وأخبرك.', 'هذا سؤال يستحق التفكير، لحظة.', 'سؤال رائع، خليني أرتب الجواب.'],
+      request: ['حاضر، لحظة واحدة.', 'تمام، ثواني وأجهزها لك.', 'طيب، دعني أشوف.', 'أنا معك، لحظة.', 'ثواني بس، وأرجع لك.', 'حاضر، تمام، لحظة.'],
+      general: ['لحظة واحدة.', 'تمام، ثواني.', 'دعني أشوف.', 'أنا معك، لحظة.', 'ثواني بس.', 'خليني أتأكد، لحظة.', 'لحظة وأرجع لك.', 'تمام، لحظة.', 'دعني أرتبها، ثواني.', 'ثانية واحدة.', 'معك معك، لحظة.', 'طيب، ثواني بس.']
+    },
+    nl: {
+      greeting: ['Hallo, één momentje.', 'Welkom, heel even.', 'Hoi, ik ben er, één moment.', 'Hallo, heel even geduld.', 'Welkom, één momentje.', 'Hoi hoi, heel even.'],
+      how: ['Eén momentje, ik zet het op een rij.', 'Prima, heel even.', 'Laat me kijken, één moment.', 'Goed, één momentje.', 'Heel even, ik bereid het voor.', 'Ik ben er, één moment.'],
+      price: ['Eén moment, ik kijk het na.', 'Prima, heel even.', 'Laat me het controleren, één momentje.', 'Goed, één moment.', 'Heel even, ik kijk naar de details.', 'Ik ben er, één momentje.'],
+      joke: ['Eén momentje, maak je klaar.', 'Prima, heel even.', 'Goed, één moment.', 'Ik ben er, heel even.', 'Laat me kijken, één momentje.', 'Natuurlijk, één moment.'],
+      image: ['Eén moment, ik bereid het voor.', 'Prima, heel even.', 'Goed, één momentje.', 'Ik ben er, één moment.', 'Heel even geduld.', 'Natuurlijk, één momentje.'],
+      malek: ['Eén momentje, ik vertel het je.', 'Prima, heel even.', 'Laat me kijken, één moment.', 'Goed, één momentje.', 'Ik ben er, heel even.', 'Natuurlijk, één moment.'],
+      question: ['Mooie vraag, laat me kijken.', 'Goede vraag, één momentje.', 'Mmm, belangrijke vraag, laat me het controleren.', 'Mooie vraag, heel even.', 'Dat is een vraag om over na te denken, één moment.', 'Leuke vraag, ik zet het antwoord op een rij.'],
+      request: ['Natuurlijk, één momentje.', 'Prima, heel even.', 'Goed, laat me kijken.', 'Ik ben er, één moment.', 'Heel even geduld.', 'Natuurlijk, één moment.'],
+      general: ['Eén momentje.', 'Prima, heel even.', 'Laat me kijken.', 'Ik ben er, één moment.', 'Heel even.', 'Laat me het controleren, één momentje.', 'Eén moment, ik kom zo terug.', 'Prima, één momentje.', 'Laat me het op een rij zetten, heel even.', 'Eén seconde.', 'Ik ben er, heel even.', 'Goed, één momentje.']
+    }
+  };
+  function classifyFiller(text) {
+    // يقين عالٍ فقط: طلبات صريحة بصيغ واضحة. أي شك يرجع للعامة المحايدة.
+    var t = ' ' + String(text || '').toLowerCase()
+      .replace(/[\u064B-\u065F\u0670]/g, '')
+      .replace(/[إأآ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه')
+      .replace(/[؟?!.،,؛:«»"']/g, ' ').replace(/\s+/g, ' ') + ' ';
+    function has(patterns) { return patterns.some(function (re) { return re.test(t); }); }
+    // سؤال صريح عن مالك فقط، لا أي ذكر لاسمه.
+    if (has([/ من هو مالك /, / من مالك الخياط /, / من صنعك /, / من انشاك /, / من صممك /, / wie is malek /, / wie heeft je gemaakt /, / wie is je maker /])) return 'malek';
+    // طلب رسم/توليد صورة صريح فقط، لا مجرد ذكر صورة.
+    if (has([/ ارسم /, / ارسم لي /, / اصنع صوره /, / انشئ صوره /, / ولد صوره /, / اعمل صوره /, / teken /, / maak een afbeelding /, / maak een foto /, / genereer een afbeelding /])) return 'image';
+    // طلب نكتة صريح فقط، لا مجرد ضحك أو كلام مرح.
+    if (has([/ احك نكته /, / احكي نكته /, / قل نكته /, / قول نكته /, / اعطني نكته /, / vertel een grap /, / vertel mij een grap /])) return 'joke';
+    // سعر أو حجز صريح فقط، لا مجرد ذكر عمل أو صيانة.
+    if (has([/ كم السعر /, / كم يكلف /, / بكم /, / ما هو السعر /, / احجز موعد /, / اريد موعد /, / wat kost /, / hoeveel kost /, / wat is de prijs /, / afspraak maken /, / een afspraak /])) return 'price';
+    // تحية قصيرة قائمة بنفسها فقط، لا تحية داخل كلام طويل.
+    if (t.trim().split(' ').length <= 4 && has([/^ (مرحبا|السلام عليكم|اهلا|اهلا وسهلا|صباح الخير|مساء الخير|هلا|hallo|hoi|goedemorgen|goedenavond|goede avond|dag) /])) return 'greeting';
+    // سؤال طريقة صريح فقط، لا «كيف حالك» ونحوها.
+    if (has([/ كيف يمكنني /, / كيف استطيع /, / كيف اعمل /, / كيف افعل /, / ما هي طريقه /, / اشرح لي كيف /, / hoe kan ik /, / hoe werkt /, / hoe maak ik /, / hoe doe ik /])) return 'how';
+    // سؤال حقيقي بأداة استفهام واضحة في أول الكلام أو علامة استفهام.
+    if (has([/^ (ما|ماذا|من|متى|اين|لماذا|هل|كم|كيف|اي|wat|wie|wanneer|waar|waarom|hoeveel|welke|is het|kan je|kun je) /]) && !has([/ كيف حالك /, / hoe gaat het /])) return 'question';
+    // طلب تنفيذ صريح فقط.
+    if (has([/ اكتب لي /, / اصنع لي /, / اعمل لي /, / ساعدني في /, / اريد ان تكتب /, / schrijf voor mij /, / maak voor mij /, / help mij met /, / help me met /])) return 'request';
+    return 'general';
+  }
+  function stopFiller() {
+    fillerSeq++;
+    if (fillerAudio) { try { fillerAudio.pause(); } catch (e) {} fillerAudio = null; }
+  }
+  function playFiller(said) {
+    if (!callActive || pub.fillerEnabled === false || !voiceReady || ownerPlaying) return;
+    var lang = /[\u0600-\u06FF]/.test(said) ? 'ar' : 'nl';
+    var list = FILLERS[lang][classifyFiller(said)];
+    var choices = list.filter(function (x) { return lastFillers.indexOf(x) === -1; });
+    if (!choices.length) choices = list;
+    var phrase = choices[Math.floor(Math.random() * choices.length)] || list[0];
+    lastFillers.push(phrase);
+    if (lastFillers.length > 2) lastFillers.shift();
+    var seq = ++fillerSeq;
+    fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: phrase, voiceToken: sessionVoiceToken || undefined }) })
+      .then(function (r) { if (!r.ok) throw new Error('filler'); return r.blob(); })
+      .then(function (blob) {
+        if (seq !== fillerSeq || !callActive || ownerPlaying) return; // وصل الرد الحقيقي
+        var audio = new Audio(URL.createObjectURL(blob));
+        fillerAudio = audio;
+        audio.onended = function () { if (fillerAudio === audio) fillerAudio = null; };
+        audio.play().catch(function () {});
+      }).catch(function () {});
+  }
+
   function speak(fullText) {
+    stopFiller(); // الرد الحقيقي وصل، اقطع عبارة الانتظار فوراً
     if (!callActive) return;
     var text = spokenText(fullText);
     // الصوت المستنسخ من الخادم أولاً؛ إن لم يكن مفعّلاً، صوت الجهاز.
@@ -654,6 +738,7 @@
         addMessage('user', said);
         history.push({ role: 'user', content: said });
         setCallStatus('preparing');
+        playFiller(said); // عبارة انتظار فورية تناسب كلامه، دون تأخير الرد
         fetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -664,6 +749,7 @@
           if (d && d.takeover) {
             // مالك يرد بنفسه: لا رد من الذكاء الاصطناعي، ويبقى الزائر
             // قادراً على الكلام حتى يصل رد مالك صوتاً أو كتابةً فيُنطق.
+            stopFiller();
             processingVoice = false;
             speaking = false;
             setCallStatus('listening');
@@ -682,6 +768,7 @@
           processingVoice = false;
           speak(reply);
         }).catch(function () {
+          stopFiller();
           processingVoice = false;
           speaking = false;
           setCallStatus('noServer');
@@ -729,6 +816,7 @@
     // بعد الضغط، ثم أغلق الشاشة. كان صوت المساعد يستمر لأن ملف الصوت لم
     // يكن محفوظاً لإيقافه، وكان طلب الصوت الجاري يكمل تشغيله بعد الإنهاء.
     callActive = false;
+    stopFiller();
     if (currentAudio) { try { currentAudio.pause(); } catch (e) {} currentAudio = null; }
     if (recognition) { try { recognition.stop(); } catch (e) {} recognition = null; }
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();

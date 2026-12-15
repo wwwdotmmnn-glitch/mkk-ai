@@ -569,6 +569,7 @@ function defaultSettings() {
     fishVoiceId: '', // معرف صوت مالك في Fish Audio (reference_id)
     fishModel: 's3-pro-free', // النموذج المجاني للتجربة؛ s3-pro هو المدفوع
     imageGenEnabled: true, // توليد الصور المجاني عبر Cloudflare Workers AI
+    fillerEnabled: true, // عبارات ملء الانتظار في الدردشة الصوتية
     clonedVoiceEnabled: true,
     ttsModel: process.env.ELEVENLABS_MODEL_ID || 'eleven_multilingual_v2',
     voiceRatePerMinute: 10,
@@ -664,6 +665,21 @@ async function refreshSettings() {
   }
 }
 
+// تحديث قسري منتظَر للإعدادات، لحالات نادرة لا تحتمل نسخة قديمة:
+// نسخة خادم جديدة على Vercel تبدأ بإعدادات افتراضية (قائمة أصوات فارغة)
+// وتحدّثها في الخلفية، فقد تصدر نسخةٌ توكن صوت ملاك ثم يصل طلب الصوت
+// إلى نسخة أخرى لم تحمل قائمة الأصوات بعد فيُرفض التوكن ويعود صوت مالك.
+// عندها فقط ننتظر تحميل الإعدادات من قاعدة البيانات ثم نعيد التحقق.
+async function ensureFreshSettings() {
+  if (!process.env.DATABASE_URL) return getSettings();
+  const started = Date.now();
+  while (settingsCache.refreshing && Date.now() - started < 4000) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  if (!settingsCache.refreshing) await refreshSettings();
+  return settingsCache.settings;
+}
+
 // التحقق من الإعدادات المرسلة من اللوحة، برسائل خطأ عربية واضحة.
 function sanitizeSettings(input) {
   if (!input || typeof input !== 'object') return { error: 'بيانات الإعدادات غير صالحة.' };
@@ -720,6 +736,7 @@ function sanitizeSettings(input) {
   if (!['s3-pro-free', 's3-pro', 's2.1-pro', 's2-pro', 's1'].includes(out.fishModel)) return { error: '«نموذج Fish Audio» غير معروف. اختر من القائمة.' };
   if ((err = bool('clonedVoiceEnabled', 'الصوت المستنسخ'))) return { error: err };
   if ((err = bool('imageGenEnabled', 'توليد الصور'))) return { error: err };
+  if ((err = bool('fillerEnabled', 'عبارات ملء الانتظار'))) return { error: err };
   if ((err = str('ttsModel', 64, 'نموذج الصوت'))) return { error: err };
   if (!TTS_MODELS.includes(out.ttsModel) && out.ttsModel !== (process.env.ELEVENLABS_MODEL_ID || '')) {
     return { error: '«نموذج الصوت» غير معروف. اختر نموذجاً من القائمة.' };
@@ -1083,6 +1100,7 @@ app.get('/api/public-settings', (req, res) => {
     clonedVoiceEnabled: s.clonedVoiceEnabled,
     speechLanguage: s.speechLanguage,
     longReplyThreshold: s.longReplyThreshold,
+    fillerEnabled: s.fillerEnabled !== false,
     funnyLineAr: s.funnyLineAr,
     funnyLineNl: s.funnyLineNl,
     historyMessages: s.historyMessages,
@@ -1250,7 +1268,14 @@ app.post('/api/chat', async (req, res) => {
   if (!conversationId) conversationId = randomUUID();
   const saved = { saved: false, reason: 'saving_via_visits' };
 
-  const sessionVoiceToken = isWifePassphrase(message) ? makeWifeVoiceToken(wifeSessionVoiceId(settings)) : '';
+  let sessionVoiceToken = '';
+  if (isWifePassphrase(message)) {
+    let wifeVoiceId = wifeSessionVoiceId(settings);
+    // نسخة خادم جديدة قد لا تكون حمّلت قائمة الأصوات بعد؛ حدّث وجرّب ثانية
+    // قبل أن نرد بصوت مالك رغم أن صوت ملاك مسجل في اللوحة.
+    if (!wifeVoiceId) wifeVoiceId = wifeSessionVoiceId(await ensureFreshSettings());
+    sessionVoiceToken = makeWifeVoiceToken(wifeVoiceId);
+  }
   res.json({ ok: true, reply, preset, conversationId, saved: saved.saved, savedReason: saved.saved ? null : saved.reason, forwarded, sessionVoiceToken: sessionVoiceToken || undefined });
 });
 
@@ -2263,7 +2288,7 @@ async function ttsFishAudio(text, settings) {
 }
 
 app.post('/api/voice', async (req, res) => {
-  const settings = getSettings();
+  let settings = getSettings();
   const text = String((req.body && req.body.text) || '').trim().slice(0, settings.voiceTextMaxChars);
   if (!text) return res.status(400).json({ ok: false, error: 'لا يوجد نص للنطق.' });
   if (!settings.clonedVoiceEnabled) {
@@ -2280,7 +2305,15 @@ app.post('/api/voice', async (req, res) => {
   // المعرّف الخام من الزائر يُتجاهل تماماً، ودون توكن صالح يعود الصوت
   // الأساسي (أو المفعّل للجميع من اللوحة). صوت الجلسة أو الصوت
   // الإضافي المفعّل: ElevenLabs وحده حتى لا يقرأ Fish بصوت آخر.
-  const sessionVoiceId = voiceIdFromToken(settings, req.body && req.body.voiceToken);
+  let sessionVoiceId = voiceIdFromToken(settings, req.body && req.body.voiceToken);
+  // توكن موجود لكنه لم يُقبل: قد تكون هذه نسخة خادم لم تحمل قائمة
+  // الأصوات بعد (إعدادات افتراضية فارغة). حدّث الإعدادات من قاعدة
+  // البيانات وأعد التحقق مرة واحدة قبل الرجوع لصوت مالك. التوكن
+  // المزوّر أو المنتهي يبقى مرفوضاً بعد التحديث أيضاً.
+  if (!sessionVoiceId && req.body && req.body.voiceToken) {
+    settings = await ensureFreshSettings();
+    sessionVoiceId = voiceIdFromToken(settings, req.body.voiceToken);
+  }
   const order = (sessionVoiceId || settings.activeVoiceId)
     ? [['elevenlabs', (t, st) => ttsElevenLabs(t, st, sessionVoiceId)]]
     : settings.voiceProvider === 'fish'
