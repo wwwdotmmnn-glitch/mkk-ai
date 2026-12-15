@@ -372,7 +372,7 @@
 
   // حالة الخادم: هل الصوت مفعّل؟
   fetch('/api/health').then(function (r) { return r.json(); }).then(function (h) {
-    elevenLabsReady = !!h.elevenLabsConfigured;
+    elevenLabsReady = !!(h.elevenLabsConfigured || h.fishAudioConfigured);
     updateVoiceReady();
   }).catch(function () { statusEl.textContent = T('statusChat'); });
 
@@ -585,7 +585,7 @@
   // لا تعارض نهائياً مع كلام الزائر، فالعبارات العامة محايدة آمنة دائماً
   // (لا «سؤال جميل» ولا افتراض لما قاله)، والعبارة الخاصة لا تُستعمل إلا
   // عند يقين عالٍ بطلب صريح واضح، وإلا رجعنا للعامة المحايدة.
-  var fillerAudio = null, lastFillers = [], fillerSeq = 0;
+  var fillerAudio = null, lastFillers = [], fillerSeq = 0, fillerGate = null, fillerCache = {}, fillerTimer = null, speakSeq = 0;
   var FILLERS = {
     ar: {
       greeting: ['أهلاً بك، لحظة واحدة.', 'يا هلا، ثواني بس.', 'أهلاً وسهلاً، أنا معك.', 'مرحباً بك، لحظة وأرجع لك.', 'يا هلا بك، تمام، ثواني.', 'أهلاً، معك معك، لحظة.'],
@@ -635,9 +635,34 @@
     if (has([/ اكتب لي /, / اصنع لي /, / اعمل لي /, / ساعدني في /, / اريد ان تكتب /, / schrijf voor mij /, / maak voor mij /, / help mij met /, / help me met /])) return 'request';
     return 'general';
   }
+  // عبارة الانتظار لا تُنطق دائماً: إن وصل الرد سريعاً (نحو 900ms)
+  // فلا عبارة ولا تأخير أبداً. فقط إن تأخر الرد عن هذا الحد تُطلب
+  // العبارة المناسبة وتُنطق، وتُقطع لحظة جاهزية صوت الرد الحقيقي
+  // للنطق، فلا تداخل ولا صمت بينهما.
+  function settleFiller(gate) {
+    if (!gate || gate.settled) return;
+    gate.settled = true;
+    if (fillerGate === gate) fillerGate = null;
+    if (gate.audio && fillerAudio === gate.audio) fillerAudio = null;
+    gate.resolve();
+  }
+  function cancelScheduledFiller() {
+    if (fillerTimer) { clearTimeout(fillerTimer); fillerTimer = null; }
+  }
+  function scheduleFiller(said) {
+    cancelScheduledFiller();
+    fillerTimer = setTimeout(function () {
+      fillerTimer = null;
+      playFiller(said); // تأخر الرد عن 900ms، الآن فقط تُنطق العبارة
+    }, 900);
+  }
   function stopFiller() {
+    cancelScheduledFiller();
     fillerSeq++;
+    var gate = fillerGate;
+    if (gate && gate.audio) { try { gate.audio.pause(); } catch (e) {} }
     if (fillerAudio) { try { fillerAudio.pause(); } catch (e) {} fillerAudio = null; }
+    settleFiller(gate);
   }
   function playFiller(said) {
     if (!callActive || pub.fillerEnabled === false || !voiceReady || ownerPlaying) return;
@@ -649,20 +674,39 @@
     lastFillers.push(phrase);
     if (lastFillers.length > 2) lastFillers.shift();
     var seq = ++fillerSeq;
+    var gate = { seq: seq, audio: null, settled: false, resolve: null, promise: null };
+    gate.promise = new Promise(function (resolve) { gate.resolve = resolve; });
+    fillerGate = gate;
+    // ذاكرة عبارات: العبارة نفسها لا تُطلب من الخادم مرتين في الجلسة،
+    // فتُسمع فوراً ولا تستهلك رصيداً ولا حد طلبات الصوت كل مرة.
+    var cacheKey = (sessionVoiceToken ? 'wife|' : 'main|') + phrase;
+    function startAudio(url) {
+      if (seq !== fillerSeq || gate.settled || !callActive || ownerPlaying) { settleFiller(gate); return; }
+      var audio = new Audio(url);
+      gate.audio = audio;
+      fillerAudio = audio;
+      audio.onended = function () { settleFiller(gate); };
+      audio.onerror = function () { settleFiller(gate); };
+      audio.play().catch(function () { settleFiller(gate); });
+    }
+    if (fillerCache[cacheKey]) { startAudio(fillerCache[cacheKey]); return; }
     fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: phrase, voiceToken: sessionVoiceToken || undefined }) })
-      .then(function (r) { if (!r.ok) throw new Error('filler'); return r.blob(); })
+      .then(function (r) {
+        if (!r.ok) throw new Error('filler');
+        var renewed = r.headers.get('X-Session-Voice-Token');
+        if (renewed) { sessionVoiceToken = renewed; try { sessionStorage.setItem('mkk_session_voice_token', renewed); } catch (e) {} }
+        return r.blob();
+      })
       .then(function (blob) {
-        if (seq !== fillerSeq || !callActive || ownerPlaying) return; // وصل الرد الحقيقي
-        var audio = new Audio(URL.createObjectURL(blob));
-        fillerAudio = audio;
-        audio.onended = function () { if (fillerAudio === audio) fillerAudio = null; };
-        audio.play().catch(function () {});
-      }).catch(function () {});
+        var url = URL.createObjectURL(blob);
+        fillerCache[cacheKey] = url; // حتى لو أُلغيت هذه المرة، تنفع لاحقاً
+        startAudio(url);
+      }).catch(function () { settleFiller(gate); });
   }
 
   function speak(fullText) {
-    stopFiller(); // الرد الحقيقي وصل، اقطع عبارة الانتظار فوراً
     if (!callActive) return;
+    var mySpeakSeq = ++speakSeq;
     var text = spokenText(fullText);
     // الصوت المستنسخ من الخادم أولاً؛ إن لم يكن مفعّلاً، صوت الجهاز.
     // أوقف الاستماع فوراً قبل نطق الرد، حتى لا يسمع الميكروفون صوت المساعد
@@ -676,7 +720,8 @@
         .then(function (blob) {
           // إن وصلت رسالة صوتية من مالك أثناء تجهيز رد المساعد، لا نشغّل
           // صوت المساعد فوقها — رسالة مالك تحل محل الذكاء الاصطناعي لحظتها.
-          if (!callActive || ownerPlaying) { if (!ownerPlaying) speaking = false; return; }
+          if (!callActive || ownerPlaying || mySpeakSeq !== speakSeq) { if (!ownerPlaying && mySpeakSeq === speakSeq) speaking = false; return; }
+          stopFiller(); // صوت الرد جاهز الآن، اقطع عبارة الانتظار
           var audio = new Audio(URL.createObjectURL(blob));
           currentAudio = audio;
           speaking = true;
@@ -684,13 +729,17 @@
           audio.onerror = function () { currentAudio = null; speaking = false; fallbackSpeak(text); };
           audio.play().catch(function () { currentAudio = null; speaking = false; fallbackSpeak(text); });
         })
-        .catch(function () { if (callActive) fallbackSpeak(text); else speaking = false; });
+        .catch(function () {
+          if (!callActive || mySpeakSeq !== speakSeq) { if (mySpeakSeq === speakSeq) speaking = false; return; }
+          fallbackSpeak(text);
+        });
     } else {
       fallbackSpeak(text);
     }
   }
   function fallbackSpeak(text) {
     if (!callActive || ownerPlaying) { if (!ownerPlaying) speaking = false; return; }
+    stopFiller();
     if (!('speechSynthesis' in window)) { speaking = false; startListening(); return; }
     var u = new SpeechSynthesisUtterance(text);
     // لغة الرد نفسه أولاً (رد هولندي يُنطق بالهولندية)، وإلا لغة المبدّل.
@@ -738,12 +787,13 @@
         addMessage('user', said);
         history.push({ role: 'user', content: said });
         setCallStatus('preparing');
-        playFiller(said); // عبارة انتظار فورية تناسب كلامه، دون تأخير الرد
+        scheduleFiller(said); // عبارة انتظار فقط إن تأخر الرد عن 900ms
         fetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ message: said, history: history.slice(-pub.historyMessages), conversationId: conversationId, visitorName: visitorName })
         }).then(function (r) { return r.json(); }).then(function (d) {
+          cancelScheduledFiller(); // وصل الرد، لا عبارة إن لم تكن بدأت
           applySessionVoice(d); // قبل النطق، فيُقال الترحيب بصوت ملاك نفسه
           if (d && d.conversationId) conversationId = d.conversationId;
           if (d && d.takeover) {
@@ -798,6 +848,8 @@
 
   document.getElementById('orbBtn').addEventListener('click', function () {
     if (!callActive) return;
+    speakSeq++;
+    stopFiller();
     if (currentAudio) { try { currentAudio.pause(); } catch (e) {} currentAudio = null; }
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
     speaking = false;
@@ -816,6 +868,7 @@
     // بعد الضغط، ثم أغلق الشاشة. كان صوت المساعد يستمر لأن ملف الصوت لم
     // يكن محفوظاً لإيقافه، وكان طلب الصوت الجاري يكمل تشغيله بعد الإنهاء.
     callActive = false;
+    speakSeq++;
     stopFiller();
     if (currentAudio) { try { currentAudio.pause(); } catch (e) {} currentAudio = null; }
     if (recognition) { try { recognition.stop(); } catch (e) {} recognition = null; }
@@ -874,6 +927,8 @@
     var item = ownerQueue.shift();
     ownerPlaying = true;
     // أوقف صوت المساعد والاستماع: رسالة مالك تحل محل الذكاء الاصطناعي الآن.
+    speakSeq++;
+    stopFiller();
     if (currentAudio) { try { currentAudio.pause(); } catch (e) {} currentAudio = null; }
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
     if (recognition) { try { recognition.stop(); } catch (e) {} listening = false; }
