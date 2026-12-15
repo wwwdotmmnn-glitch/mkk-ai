@@ -1000,7 +1000,7 @@ function systemInstruction(settings, openaiStyle) {
 // بحث الإنترنت عند الحاجة فقط (Gemini Google Search grounding)
 // ---------------------------------------------------------------------------
 // مالك طلب الأداة شغالة افتراضياً مع مفتاح في لوحته، لكن دون استهلاك
-// الحصة المجانية في الأسئلة العادية. لذلك لا نضيف أداة google_search
+// الحصة المجانية في الأسئلة العادية. لذلك لا نضيف أداة googleSearch
 // إلى طلب Gemini إلا إذا دلّ سؤال الزائر نفسه بوضوح على معلومة حديثة:
 // طقس، أخبار/أحداث جارية، أسعار متغيرة، نتائج، تاريخ/وقت حالي، ونحوها،
 // بالعربية أو الهولندية. الردود الجاهزة presets تسبق هذا كله أصلاً في
@@ -1132,13 +1132,19 @@ async function geminiReply(history, text, settings, image) {
     }).format(new Date());
     instruction += ` سؤال الزائر يحتاج معلومة حديثة، فاستخدم بحث Google المرفق واعتمد على نتائجه، ولا تخترع معلومة حديثة من ذاكرتك. الوقت الحالي في بروكسل: ${nowBrussels}. أجب باختصار ووضوح بلغة الزائر، ولا تضف روابط؛ سيُذكر المصدر بعد ردك. إن لم تجد نتيجة موثوقة فقل ذلك بصراحة.`;
   }
+  const plainInstruction = systemInstruction(settings, false);
   const makeBody = (withSearch) => {
     const b = {
-      system_instruction: { parts: [{ text: instruction }] },
+      // عند الرجوع بلا بحث نستعمل التعليمات العادية، وإلا قال النموذج
+      // إنه لا يستطيع البحث واعتذر بدل الإجابة من معرفته.
+      system_instruction: { parts: [{ text: withSearch ? instruction : plainInstruction }] },
       contents,
       generationConfig: { temperature: settings.temperature, maxOutputTokens: settings.maxReplyTokens },
     };
-    if (withSearch) b.tools = [{ google_search: {} }];
+    // صيغة REST في generateContent هي googleSearch (camelCase)، أما
+    // google_search فصيغة SDK بايثون وواجهة Interactions، ويرفضها
+    // REST بخطأ 400 حقل غير معروف.
+    if (withSearch) b.tools = [{ googleSearch: {} }];
     return b;
   };
   // النموذج المختار في إعدادات مالك أولاً، ثم بقية النماذج المعروفة
@@ -1166,24 +1172,27 @@ async function geminiReply(history, text, settings, image) {
     const source = withSearch ? groundingSourceLine(candidate, text) : '';
     return { reply: source && !reply.includes(source.trim()) ? reply + source : reply, status: res.status };
   };
-  let searchUnsupported = false;
   for (const model of models) {
     try {
       const r = await attempt(model, useSearch);
       if (r.reply) return r.reply;
-      // أداة البحث غير مدعومة لهذا النموذج/المفتاح (400): لا نكرر الخطأ
-      // نفسه على كل النماذج، بل نرجع لطلب عادي حتى لا يضيع الرد.
-      if (useSearch && r.status === 400) searchUnsupported = true;
+      // فشل طلب البحث لأي سبب (400 صيغة/دعم، 403، رد فارغ): ارجع فوراً
+      // لطلب عادي بالنموذج نفسه بدل حرق الحصة على كل النماذج بالخطأ نفسه،
+      // فإن فشل العادي أيضاً تابع للنموذج التالي.
+      if (useSearch) {
+        const f = await attempt(model, false);
+        if (f.reply) return f.reply;
+      }
     } catch (e) {
       console.log(`Gemini ${model} error: ${String(e && e.message ? e.message : e).slice(0, 200)}`);
-    }
-  }
-  if (searchUnsupported) {
-    try {
-      const r = await attempt(models[0], false);
-      if (r.reply) return r.reply;
-    } catch (e) {
-      console.log(`Gemini fallback error: ${String(e && e.message ? e.message : e).slice(0, 200)}`);
+      if (useSearch) {
+        try {
+          const f = await attempt(model, false);
+          if (f.reply) return f.reply;
+        } catch (e2) {
+          console.log(`Gemini fallback error: ${String(e2 && e2.message ? e2.message : e2).slice(0, 200)}`);
+        }
+      }
     }
   }
   return null;
