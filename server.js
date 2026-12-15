@@ -599,6 +599,7 @@ function defaultSettings() {
     inputPlaceholder: 'اكتب رسالتك إلى mkk Ai…',
     consentText: 'بالضغط على «بدء الدردشة الصوتية» أنت توافق على استخدام الميكروفون. كلامك يُحوَّل إلى نص في متصفحك، ويُحفظ نص المحادثة في هذه المحادثة، وتُقرأ الردود بصوت مالك المستنسخ عندما تكون خدمة الصوت مفعّلة على الخادم، وإلا بصوت جهازك.',
     // الذكاء الاصطناعي
+    webSearchEnabled: true, // بحث الإنترنت عند الحاجة فقط لمعلومة حديثة
     geminiModel: 'gemini-3.5-flash-lite',
     openaiModel: 'gpt-4o-mini',
     temperature: 0.7,
@@ -765,6 +766,7 @@ function sanitizeSettings(input) {
   if ((err = str('voiceButtonLabel', 60, 'نص زر الدردشة الصوتية'))) return { error: err };
   if ((err = str('inputPlaceholder', 120, 'نص خانة الكتابة'))) return { error: err };
   if ((err = str('consentText', 1000, 'نص الموافقة على الدردشة الصوتية'))) return { error: err };
+  if ((err = bool('webSearchEnabled', 'بحث الإنترنت عند الحاجة'))) return { error: err };
   if ((err = str('geminiModel', 64, 'نموذج Gemini'))) return { error: err };
   if (!GEMINI_MODELS.includes(out.geminiModel)) return { error: '«نموذج Gemini» غير معروف. اختر نموذجاً من القائمة.' };
   if ((err = str('openaiModel', 64, 'نموذج OpenAI'))) return { error: err };
@@ -993,6 +995,122 @@ function systemInstruction(settings, openaiStyle) {
     + 'لا تدّعِ أنك إنسان.';
 }
 
+
+// ---------------------------------------------------------------------------
+// بحث الإنترنت عند الحاجة فقط (Gemini Google Search grounding)
+// ---------------------------------------------------------------------------
+// مالك طلب الأداة شغالة افتراضياً مع مفتاح في لوحته، لكن دون استهلاك
+// الحصة المجانية في الأسئلة العادية. لذلك لا نضيف أداة google_search
+// إلى طلب Gemini إلا إذا دلّ سؤال الزائر نفسه بوضوح على معلومة حديثة:
+// طقس، أخبار/أحداث جارية، أسعار متغيرة، نتائج، تاريخ/وقت حالي، ونحوها،
+// بالعربية أو الهولندية. الردود الجاهزة presets تسبق هذا كله أصلاً في
+// /api/chat، فلا بحث ولا استهلاك لها. أي شك = لا بحث.
+function normalizeForSearchCheck(text) {
+  return ' ' + String(text || '').toLowerCase()
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/[إأآ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه')
+    .replace(/[؟?!.،,؛:«»"'()[\]]/g, ' ')
+    .replace(/\s+/g, ' ') + ' ';
+}
+
+function needsWebSearch(text, history) {
+  const t = normalizeForSearchCheck(text);
+  const has = (patterns) => patterns.some((re) => re.test(t));
+
+  // طلب بحث صريح من الزائر نفسه.
+  if (has([
+    / ابحث (لي )?(في|على|عن|بال)? ?(الانترنت|النت|جوجل|google) /,
+    / دور (لي )?(في|على) (الانترنت|النت|جوجل) /,
+    / zoek (het )?(op|in) (internet|google) /,
+    / google (dit|dat|het) /,
+  ])) return true;
+
+  // الطقس الحالي/القادم.
+  if (has([
+    / (ال)?طقس (اليوم|غدا|بكره|الان|الاسبوع|اوستند|بلجيكا)? /,
+    / درجه الحراره (اليوم|غدا|الان) /,
+    / هل (ستمطر|تمطر|سيثلج) /,
+    / توقعات الطقس /,
+    / (het )?weer (vandaag|morgen|nu|deze week|in|te|is het) /, / hoe warm is het (vandaag|nu) /,
+    / weersverwachting /, / gaat het (regenen|sneeuwen) /,
+    / temperatuur (vandaag|morgen|nu) /,
+  ])) return true;
+
+  // أخبار وأحداث جارية.
+  if (has([
+    / (اخر|احدث) (ال)?اخبار /, / اخبار (اليوم|الان|بلجيكا|العالم) /,
+    / ماذا حدث (اليوم|امس|الان) /, / شو صار (اليوم|امس) /, / الاحداث الجاريه /,
+    / (laatste|nieuwste) nieuws /, / nieuws (vandaag|nu) /,
+    / wat is er (vandaag|gisteren) gebeurd /, / actueel nieuws /,
+  ])) return true;
+
+  // أسعار متغيرة: عملات وذهب ونفط وعملات رقمية وأسهم، لا سعر خدمة محلية.
+  if (has([
+    / سعر (الدولار|اليورو|الذهب|النفط|البيتكوين|الفضه|الصرف) /,
+    / اسعار (اليوم|الذهب|النفط|العملات|الاسهم) /,
+    / كم (يساوي|سعر) (الدولار|اليورو|البيتكوين) /, / سعر .* اليوم /, / كم يورو مقابل الدولار /,
+    / (prijs|koers) van (goud|zilver|olie|bitcoin|de euro|de dollar|euro|dollar) /,
+    / wisselkoers /, / aandelenkoers /, / bitcoin ?(prijs|koers) /,
+  ])) return true;
+
+  // نتائج رياضية حديثة.
+  if (has([
+    / نتيجه (مباراه|المباراه|مباراة) /, / (من|مين) فاز (اليوم|امس|بالمباراه|في المباراه) /,
+    / ترتيب (الدوري|المجموعه) (الان|الحالي)? /,
+    / uitslag (van|tegen)? /, / wie heeft (vandaag|gisteren|de wedstrijd) gewonnen /,
+    / stand in de (competitie|groep) /,
+  ])) return true;
+
+  // تاريخ/وقت حالي.
+  if (has([
+    / ما (هو )?(تاريخ|اليوم) اليوم /, / تاريخ اليوم /, / كم الساعه (الان)? /,
+    / اليوم كم (في الشهر)? /, / اي يوم (نحن|اليوم) /,
+    / welke datum is het (vandaag)? /, / wat is de datum vandaag /,
+    / hoe laat is het (nu)? /, / welke dag is het vandaag /,
+  ])) return true;
+
+  // أحدث إصدار/تحديث، منصب حالي، فتح الآن، حركة الطرق الآن.
+  if (has([
+    / (احدث|اخر) (اصدار|تحديث|نسخه) /, / من هو (رئيس|وزير|مدير) .* (الان|الحالي) /, / من هو رئيس (بلجيكا|فرنسا|امريكا|الحكومه) /, / متى يغلق .* اليوم /,
+    / هل .* مفتوح (الان|اليوم) /, / حاله الطرق (الان|اليوم) /,
+    / (nieuwste|laatste) (versie|update) /, / wie is de huidige (president|minister|directeur) /,
+    / is .* (nu|vandaag) open /, / verkeer (nu|vandaag) /, / file op de /,
+  ])) return true;
+
+  // متابعة قصيرة لسياق حديث: «وغداً؟» بعد سؤال طقس، أو «وماذا عن اليوم؟»
+  // بعد أخبار. لا بحث إلا إن كان سؤال الزائر السابق نفسه يحتاج بحثاً.
+  const words = t.trim().split(' ').filter(Boolean);
+  if (words.length <= 5 && has([/ و?غدا /, / و?بكره /, / و?اليوم /, / و?الان /, / morgen /, / vandaag /, / nu /]) && Array.isArray(history)) {
+    const prevUser = [...history].reverse().find((m) => m && m.role !== 'assistant' && m.content);
+    if (prevUser && needsWebSearch(prevUser.content)) return true;
+  }
+
+  return false;
+}
+
+// مصدر مختصر من بيانات grounding إن رجعت: اسم الموقع فقط، بلا روابط
+// طويلة تُقرأ بصوت عالٍ في الدردشة الصوتية. مصدران كحد أقصى.
+function groundingSourceLine(candidate, text) {
+  const chunks = candidate && candidate.groundingMetadata && candidate.groundingMetadata.groundingChunks;
+  if (!Array.isArray(chunks) || !chunks.length) return '';
+  const names = [];
+  for (const chunk of chunks) {
+    const web = chunk && chunk.web;
+    if (!web) continue;
+    let name = String(web.title || '').trim();
+    if (!name && web.uri) {
+      try { name = new URL(web.uri).hostname.replace(/^www\./, ''); } catch (e) { /* تجاهل */ }
+    }
+    name = name.replace(/\s+/g, ' ').slice(0, 60);
+    if (name && !names.includes(name)) names.push(name);
+    if (names.length >= 2) break;
+  }
+  if (!names.length) return '';
+  return /[\u0600-\u06FF]/.test(String(text || ''))
+    ? `\n\nالمصدر: ${names.join('، ')}`
+    : `\n\nBron: ${names.join(', ')}`;
+}
+
 async function geminiReply(history, text, settings, image) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) return null;
@@ -1003,32 +1121,69 @@ async function geminiReply(history, text, settings, image) {
     })),
     { role: 'user', parts: image ? [{ text }, { inline_data: { mime_type: image.mimeType, data: image.data } }] : [{ text }] },
   ];
-  const body = {
-    system_instruction: { parts: [{ text: systemInstruction(settings, false) }] },
-    contents,
-    generationConfig: { temperature: settings.temperature, maxOutputTokens: settings.maxReplyTokens },
+  // البحث فقط عند الحاجة الواضحة لمعلومة حديثة، وإن كانت الأداة شغالة
+  // في لوحة مالك (افتراضياً شغالة). الأسئلة العادية طلب عادي بلا أداة.
+  const useSearch = settings.webSearchEnabled !== false && needsWebSearch(text, history);
+  let instruction = systemInstruction(settings, false);
+  if (useSearch) {
+    const nowBrussels = new Intl.DateTimeFormat('ar-BE', {
+      timeZone: 'Europe/Brussels', weekday: 'long', year: 'numeric', month: 'long',
+      day: 'numeric', hour: '2-digit', minute: '2-digit',
+    }).format(new Date());
+    instruction += ` سؤال الزائر يحتاج معلومة حديثة، فاستخدم بحث Google المرفق واعتمد على نتائجه، ولا تخترع معلومة حديثة من ذاكرتك. الوقت الحالي في بروكسل: ${nowBrussels}. أجب باختصار ووضوح بلغة الزائر، ولا تضف روابط؛ سيُذكر المصدر بعد ردك. إن لم تجد نتيجة موثوقة فقل ذلك بصراحة.`;
+  }
+  const makeBody = (withSearch) => {
+    const b = {
+      system_instruction: { parts: [{ text: instruction }] },
+      contents,
+      generationConfig: { temperature: settings.temperature, maxOutputTokens: settings.maxReplyTokens },
+    };
+    if (withSearch) b.tools = [{ google_search: {} }];
+    return b;
   };
   // النموذج المختار في إعدادات مالك أولاً، ثم بقية النماذج المعروفة
   // بالترتيب، لأن بعض النماذج القديمة لم تعد متاحة للمستخدمين الجدد.
   const models = [settings.geminiModel, ...GEMINI_MODELS.filter((m) => m !== settings.geminiModel)];
+  const attempt = async (model, withSearch) => {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(makeBody(withSearch)),
+      signal: AbortSignal.timeout(withSearch ? 20000 : 15000),
+    });
+    if (!res.ok) {
+      const errText = await res.text();
+      console.log(`Gemini ${model}${withSearch ? ' (search)' : ''} failed ${res.status}: ${errText.slice(0, 300)}`);
+      return { reply: null, status: res.status };
+    }
+    const data = await res.json();
+    const candidate = data && data.candidates && data.candidates[0];
+    const parts = candidate && candidate.content && candidate.content.parts;
+    const reply = Array.isArray(parts)
+      ? parts.map((part) => (part && part.text) || '').join('').trim()
+      : '';
+    if (!reply) return { reply: null, status: res.status };
+    const source = withSearch ? groundingSourceLine(candidate, text) : '';
+    return { reply: source && !reply.includes(source.trim()) ? reply + source : reply, status: res.status };
+  };
+  let searchUnsupported = false;
   for (const model of models) {
     try {
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(15000),
-      });
-      if (!res.ok) {
-        const errText = await res.text();
-        console.log(`Gemini ${model} failed ${res.status}: ${errText.slice(0, 300)}`);
-        continue;
-      }
-      const data = await res.json();
-      const reply = data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts && data.candidates[0].content.parts[0] && data.candidates[0].content.parts[0].text;
-      if (reply) return String(reply).trim();
+      const r = await attempt(model, useSearch);
+      if (r.reply) return r.reply;
+      // أداة البحث غير مدعومة لهذا النموذج/المفتاح (400): لا نكرر الخطأ
+      // نفسه على كل النماذج، بل نرجع لطلب عادي حتى لا يضيع الرد.
+      if (useSearch && r.status === 400) searchUnsupported = true;
     } catch (e) {
       console.log(`Gemini ${model} error: ${String(e && e.message ? e.message : e).slice(0, 200)}`);
+    }
+  }
+  if (searchUnsupported) {
+    try {
+      const r = await attempt(models[0], false);
+      if (r.reply) return r.reply;
+    } catch (e) {
+      console.log(`Gemini fallback error: ${String(e && e.message ? e.message : e).slice(0, 200)}`);
     }
   }
   return null;
@@ -1086,6 +1241,7 @@ app.get('/api/health', (req, res) => {
     voiceProvider: getSettings().voiceProvider,
     imageGenConfigured: Boolean(process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_API_TOKEN),
     imageGenEnabled: getSettings().imageGenEnabled,
+    webSearchEnabled: getSettings().webSearchEnabled !== false,
     clonedVoiceEnabled: getSettings().clonedVoiceEnabled,
     generativeReplies: Boolean(process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY),
     supabaseUrlHost,
