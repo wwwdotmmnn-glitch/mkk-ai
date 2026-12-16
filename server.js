@@ -2016,6 +2016,95 @@ app.post('/api/generate-image', async (req, res) => {
   }
 });
 
+
+// POST /api/game-questions — مساعد كم تعرفني فقط: يكتب أسئلة وخياراتها
+// بالعربية والهولندية لتُملأ في حقول اللعبة ويراجعها صاحبها قبل الحفظ.
+// لا صوت مستنسخ هنا إطلاقاً ولا ElevenLabs؛ صوت الرد في اللعبة صوت الجهاز.
+// CORS لموقع ألعاب مالك والموقع الرئيسي فقط، وحد طلبات لكل عنوان.
+const GAME_Q_ORIGINS = ['https://games-one-ashen.vercel.app', 'https://mkk-hub.vercel.app'];
+function gameQCors(req, res) {
+  const origin = String(req.headers.origin || '');
+  if (GAME_Q_ORIGINS.includes(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    return true;
+  }
+  return !origin; // طلبات بلا Origin (اختبار محلي) تمر، والمتصفحات الغريبة تُرفض
+}
+app.options('/api/game-questions', (req, res) => {
+  if (!gameQCors(req, res)) return res.status(403).end();
+  return res.status(204).end();
+});
+app.post('/api/game-questions', async (req, res) => {
+  if (!gameQCors(req, res)) return res.status(403).json({ ok: false, error: 'forbidden_origin' });
+  if (liveRateLimited('game-q:' + clientIp(req), 10)) {
+    return res.status(429).json({ ok: false, error: 'طلبات كثيرة. انتظر قليلاً ثم جرّب مجدداً.' });
+  }
+  const message = String((req.body && req.body.message) || '').trim().slice(0, 500);
+  if (!message) return res.status(400).json({ ok: false, error: 'قل أو اكتب ما تريده أولاً.' });
+  const owner = String((req.body && req.body.owner) || '').trim().slice(0, 40);
+  const lang = (req.body && req.body.lang) === 'nl' ? 'nl' : 'ar';
+  const existing = (Array.isArray(req.body && req.body.existing) ? req.body.existing : [])
+    .slice(0, 30).map((x) => String(x || '').slice(0, 80)).filter(Boolean);
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) return res.status(503).json({ ok: false, error: 'المساعد غير مهيأ الآن.' });
+  const settings = getSettings();
+  const prompt = [
+    'أنت مساعد داخل لعبة «كم تعرفني؟» لمالك الخياط. صاحب اللعبة يتكلم معك بالصوت أو الكتابة ليضيف أسئلة عنه يجيب عنها أصدقاؤه.',
+    owner ? `اسم صاحب اللعبة: ${owner}.` : '',
+    existing.length ? `أسئلة موجودة عنده لا تكررها: ${existing.join(' | ')}` : '',
+    'إذا طلب إضافة سؤال أو أسئلة، أنشئها فوراً: كل سؤال بالعربية والهولندية، و3 أو 4 خيارات بالعربية والهولندية، وخيار صحيح واحد معقول، وإن ذكر هو الإجابة الصحيحة اجعلها هي الصحيحة.',
+    'إذا كان كلامه مجرد تحية أو سؤال عام، رد بجملة قصيرة ودودة واسأله ما الأسئلة التي يريد إضافتها، دون إنشاء أسئلة.',
+    'أعد JSON فقط دون أي نص حوله بهذا الشكل: {"reply":"جملة قصيرة بلغة صاحب اللعبة تخبره بما أضفت أو تسأله","questions":[{"q":"السؤال بالعربية","n":"السؤال بالهولندية","o":["خيار","خيار","خيار"],"on":["optie","optie","optie"],"c":0}]}',
+    'حد أقصى 5 أسئلة في المرة. السؤال حتى 80 حرفاً والخيار حتى 30 حرفاً. c هو رقم الخيار الصحيح بدءاً من صفر.',
+    `لغة الرد reply: ${lang === 'nl' ? 'الهولندية' : 'العربية'}.`,
+    `كلام صاحب اللعبة: ${message}`,
+  ].filter(Boolean).join('\n');
+  const models = [settings.geminiModel, ...GEMINI_MODELS.filter((m) => m !== settings.geminiModel)].slice(0, 3);
+  for (const model of models) {
+    try {
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.7, maxOutputTokens: 1600, responseMimeType: 'application/json' },
+        }),
+        signal: AbortSignal.timeout(20000),
+      });
+      if (!r.ok) { console.log(`game-questions ${model} failed ${r.status}`); continue; }
+      const data = await r.json();
+      const parts = data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts;
+      const text = Array.isArray(parts) ? parts.map((x) => (x && x.text) || '').join('').trim() : '';
+      let parsed = null;
+      try { parsed = JSON.parse(text.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '')); } catch (e) { parsed = null; }
+      if (!parsed || typeof parsed !== 'object') continue;
+      const questions = (Array.isArray(parsed.questions) ? parsed.questions : []).slice(0, 5).map((q) => {
+        const o = (Array.isArray(q && q.o) ? q.o : []).slice(0, 4).map((x) => String(x || '').trim().slice(0, 30)).filter(Boolean);
+        const on = (Array.isArray(q && q.on) ? q.on : []).slice(0, 4).map((x) => String(x || '').trim().slice(0, 30));
+        while (on.length < o.length) on.push(o[on.length]);
+        let c = Number(q && q.c) | 0;
+        if (c < 0 || c >= o.length) c = 0;
+        return {
+          q: String((q && q.q) || '').trim().slice(0, 80),
+          n: String((q && q.n) || '').trim().slice(0, 80),
+          o, on: on.slice(0, o.length), c,
+        };
+      }).filter((q) => q.q && q.o.length >= 2);
+      const reply = String(parsed.reply || '').trim().slice(0, 300)
+        || (questions.length
+          ? (lang === 'nl' ? 'Klaar, ik heb de vragen toegevoegd. Controleer ze en sla op.' : 'تمام، أضفت الأسئلة في الحقول. راجعها ثم احفظ.')
+          : (lang === 'nl' ? 'Zeg me welke vragen ik moet toevoegen.' : 'قل لي ما الأسئلة التي تريد أن أضيفها.'));
+      return res.json({ ok: true, reply, questions });
+    } catch (e) {
+      console.log(`game-questions ${model} error: ${String(e && e.message ? e.message : e).slice(0, 200)}`);
+    }
+  }
+  return res.status(502).json({ ok: false, error: 'تعذّر على المساعد الآن. جرّب مجدداً بعد قليل.' });
+});
+
 // POST /api/chat  { message, history?, conversationId?, visitorName? }
 // Returns { reply, preset, conversationId, saved, savedReason }
 app.post('/api/chat', async (req, res) => {
@@ -3140,6 +3229,56 @@ app.post('/api/visits', async (req, res) => {
 // صوت مالك بعد انتهاء اشتراك ElevenLabs. المفاتيح في متغيرات البيئة فقط.
 const voiceHits = new Map();
 
+// ذاكرة صوت مؤقتة داخل نسخة الخادم لتوفير دقائق الصوت المستنسخ:
+// عبارات ملء الانتظار والردود الجاهزة المتكررة تُولَّد مرة واحدة ثم
+// تُعاد من الذاكرة بنفس الصوت تماماً، فلا تستهلك رصيداً عند تكرارها
+// من زائر آخر أو جلسة أخرى. المفتاح بصمة (hash) لا نص الزائر، والصوت
+// في الذاكرة فقط لا في قاعدة بيانات، وينتهي وحده. صوت ملاك مفتاحه
+// مختلف ولا يُخدم إلا بتوكن جلستها الصالح كما كان.
+const voiceAudioCache = new Map();
+let voiceAudioCacheBytes = 0;
+const VOICE_CACHE_MAX_ENTRIES = 80;
+const VOICE_CACHE_MAX_BYTES = 12 * 1024 * 1024;
+const VOICE_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const VOICE_CACHE_MAX_CHARS = 500; // العبارات والردود الجاهزة فقط، لا الردود الطويلة الفريدة
+
+function voiceCacheKey(scope, settings, calm, text) {
+  const fingerprint = scope.startsWith('fish:')
+    ? `fish|${settings.fishModel || 's3-pro-free'}`
+    : `eleven|${settings.ttsModel}|${calm ? Math.min(0.85, (settings.voiceStability ?? 0.5) + 0.25) : settings.voiceStability}|${settings.voiceSimilarity}`;
+  return createHash('sha256')
+    .update(`${scope}|${fingerprint}|${calm ? 'calm' : 'normal'}|${text}`)
+    .digest('hex');
+}
+
+function getVoiceCache(key) {
+  const entry = voiceAudioCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.at > VOICE_CACHE_TTL_MS) {
+    voiceAudioCache.delete(key);
+    voiceAudioCacheBytes -= entry.buf.length;
+    return null;
+  }
+  // تجديد ترتيب الاستعمال: الأحدث استعمالاً يبقى أطول.
+  voiceAudioCache.delete(key);
+  voiceAudioCache.set(key, entry);
+  return entry.buf;
+}
+
+function setVoiceCache(key, buf) {
+  if (!buf || !buf.length || buf.length > VOICE_CACHE_MAX_BYTES) return;
+  const old = voiceAudioCache.get(key);
+  if (old) voiceAudioCacheBytes -= old.buf.length;
+  voiceAudioCache.set(key, { buf, at: Date.now() });
+  voiceAudioCacheBytes += buf.length;
+  while (voiceAudioCache.size > VOICE_CACHE_MAX_ENTRIES || voiceAudioCacheBytes > VOICE_CACHE_MAX_BYTES) {
+    const oldestKey = voiceAudioCache.keys().next().value;
+    const oldest = voiceAudioCache.get(oldestKey);
+    voiceAudioCache.delete(oldestKey);
+    voiceAudioCacheBytes -= oldest.buf.length;
+  }
+}
+
 // calm لعبارات ملء الانتظار وحدها: تُولَّد أبطأ وأهدأ من الرد العادي،
 // فلا ينطقها الصوت بسرعة في بدايتها. الرد نفسه دون أي إبطاء.
 async function ttsElevenLabs(text, settings, voiceIdOverride, calm) {
@@ -3193,13 +3332,6 @@ app.post('/api/voice', async (req, res) => {
   if (!settings.clonedVoiceEnabled) {
     return res.status(503).json({ ok: false, error: 'cloned_voice_disabled', message: 'الصوت المستنسخ متوقف من إعدادات لوحة التحكم.' });
   }
-  const ip = req.ip || req.socket.remoteAddress || 'unknown';
-  const now = Date.now();
-  const hits = (voiceHits.get(ip) || []).filter((t) => now - t < 60_000);
-  if (hits.length >= settings.voiceRatePerMinute) return res.status(429).json({ ok: false, error: 'طلبات صوتية كثيرة جداً. انتظر دقيقة ثم جرّب مجدداً.' });
-  hits.push(now);
-  voiceHits.set(ip, hits);
-
   // صوت جلسة ملاك: توكن موقّع من الخادم فقط، أُصدر عند قول كلمة سرها.
   // المعرّف الخام من الزائر يُتجاهل تماماً، ودون توكن صالح يعود الصوت
   // الأساسي (أو المفعّل للجميع من اللوحة). صوت الجلسة أو الصوت
@@ -3216,28 +3348,54 @@ app.post('/api/voice', async (req, res) => {
   // عبارة انتظار هادئة بطيئة فقط عندما يطلبها المتصفح صراحة لهذه
   // العبارة؛ أي رد عادي يبقى بسرعته ونبرته كما هما تماماً.
   const calm = Boolean(req.body && req.body.calm === true);
+  // نطاق الذاكرة لكل مزود وصوت: صوت ملاك لا يختلط بصوت مالك أبداً.
+  const elevenScope = `elevenlabs:${sessionVoiceId || settings.activeVoiceId || settings.voiceId || process.env.ELEVENLABS_VOICE_ID || ''}`;
+  const fishScope = `fish:${settings.fishVoiceId || process.env.FISH_VOICE_ID || ''}`;
   const order = (sessionVoiceId || settings.activeVoiceId)
-    ? [['elevenlabs', (t, st) => ttsElevenLabs(t, st, sessionVoiceId, calm)]]
+    ? [['elevenlabs', (t, st) => ttsElevenLabs(t, st, sessionVoiceId, calm), elevenScope]]
     : settings.voiceProvider === 'fish'
-    ? [['fish', (t, st) => ttsFishAudio(t, st, calm)], ['elevenlabs', (t, st) => ttsElevenLabs(t, st, null, calm)]]
+    ? [['fish', (t, st) => ttsFishAudio(t, st, calm), fishScope], ['elevenlabs', (t, st) => ttsElevenLabs(t, st, null, calm), elevenScope]]
     : settings.voiceProvider === 'elevenlabs'
-      ? [['elevenlabs', (t, st) => ttsElevenLabs(t, st, null, calm)]]
-      : [['elevenlabs', (t, st) => ttsElevenLabs(t, st, null, calm)], ['fish', (t, st) => ttsFishAudio(t, st, calm)]];
+      ? [['elevenlabs', (t, st) => ttsElevenLabs(t, st, null, calm), elevenScope]]
+      : [['elevenlabs', (t, st) => ttsElevenLabs(t, st, null, calm), elevenScope], ['fish', (t, st) => ttsFishAudio(t, st, calm), fishScope]];
+  const cacheable = text.length <= VOICE_CACHE_MAX_CHARS;
+  const sendVoice = (buf, name, cacheState) => {
+    res.setHeader('Content-Type', 'audio/mpeg');
+    res.setHeader('Content-Length', buf.length);
+    res.setHeader('X-Voice-Provider', name);
+    res.setHeader('X-Voice-Cache', cacheState);
+    // تجديد ضمني: ما دامت ملاك في جلستها يمتد التوكن 30 دقيقة من
+    // آخر رد صوتي ناجح، وينتهي وحده بعد خروجها دون تجديد.
+    if (sessionVoiceId) {
+      const renewed = makeWifeVoiceToken(sessionVoiceId);
+      if (renewed) res.setHeader('X-Session-Voice-Token', renewed);
+    }
+    return res.send(buf);
+  };
+  // صوت محفوظ من المزود الأول نفسه: يُخدم فوراً دون رصيد ودون حد طلبات.
+  if (cacheable) {
+    const [firstName, , firstScope] = order[0];
+    const cached = getVoiceCache(voiceCacheKey(firstScope, settings, calm, text));
+    if (cached) return sendVoice(cached, firstName, 'hit');
+  }
+  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  const now = Date.now();
+  const hits = (voiceHits.get(ip) || []).filter((t) => now - t < 60_000);
+  if (hits.length >= settings.voiceRatePerMinute) return res.status(429).json({ ok: false, error: 'طلبات صوتية كثيرة جداً. انتظر دقيقة ثم جرّب مجدداً.' });
+  hits.push(now);
+  voiceHits.set(ip, hits);
   const errors = [];
-  for (const [name, fn] of order) {
+  for (const [name, fn, scope] of order) {
+    const key = cacheable ? voiceCacheKey(scope, settings, calm, text) : null;
+    if (key) {
+      const cached = getVoiceCache(key);
+      if (cached) return sendVoice(cached, name, 'hit');
+    }
     try {
       const buf = await fn(text, settings);
       if (buf && buf.length > 0) {
-        res.setHeader('Content-Type', 'audio/mpeg');
-        res.setHeader('Content-Length', buf.length);
-        res.setHeader('X-Voice-Provider', name);
-        // تجديد ضمني: ما دامت ملاك في جلستها يمتد التوكن 30 دقيقة من
-        // آخر رد صوتي ناجح، وينتهي وحده بعد خروجها دون تجديد.
-        if (sessionVoiceId) {
-          const renewed = makeWifeVoiceToken(sessionVoiceId);
-          if (renewed) res.setHeader('X-Session-Voice-Token', renewed);
-        }
-        return res.send(buf);
+        if (key) setVoiceCache(key, buf);
+        return sendVoice(buf, name, 'miss');
       }
       errors.push(`${name}_empty`);
     } catch (e) {
