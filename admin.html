@@ -299,7 +299,7 @@
             '<div class="conv-meta">' + esc(fmtDate(c.created_at)) + ' — ' + (c.messages || []).length + ' رسالة</div>' +
           '</div><div>' +
             '<button class="ghost small" data-toggle="' + esc(c.id) + '">عرض الرسائل</button> ' +
-            '<button class="danger small" data-del="' + esc(c.id) + '">حذف</button>' +
+            '<span data-delbox="' + esc(c.id) + '"><button class="ghost small" data-unlock="' + esc(c.id) + '">🔒 حذف</button></span>' +
           '</div></div>' +
           '<div class="msgs" id="msgs-' + esc(c.id) + '">' + msgs + '</div>' +
         '</div>';
@@ -311,11 +311,22 @@
           btn.textContent = open ? 'إخفاء الرسائل' : 'عرض الرسائل';
         });
       });
-      Array.prototype.forEach.call(box.querySelectorAll('[data-del]'), function (btn) {
+      Array.prototype.forEach.call(box.querySelectorAll('[data-unlock]'), function (btn) {
         btn.addEventListener('click', function () {
-          if (!confirm('حذف هذه المحادثة نهائياً؟')) return;
-          api('/api/recent/' + encodeURIComponent(btn.getAttribute('data-del')), { method: 'DELETE' })
-            .then(loadConversations);
+          var id = btn.getAttribute('data-unlock');
+          var cell = box.querySelector('[data-delbox="' + id + '"]');
+          if (!cell) return;
+          cell.innerHTML = '<button class="danger small" data-del="' + esc(id) + '">🗑 تأكيد الحذف</button> ' +
+            '<button class="ghost small" data-relock="' + esc(id) + '">إلغاء</button>';
+          var timer = setTimeout(loadConversations, 15000);
+          cell.querySelector('[data-relock]').addEventListener('click', function () {
+            clearTimeout(timer); loadConversations();
+          });
+          cell.querySelector('[data-del]').addEventListener('click', function () {
+            clearTimeout(timer);
+            api('/api/recent/' + encodeURIComponent(id), { method: 'DELETE' })
+              .then(loadConversations);
+          });
         });
       });
     }).catch(function () {
