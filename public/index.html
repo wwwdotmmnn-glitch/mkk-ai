@@ -597,29 +597,32 @@
   // لا تعارض نهائياً مع كلام الزائر، فالعبارات العامة محايدة آمنة دائماً
   // (لا «سؤال جميل» ولا افتراض لما قاله)، والعبارة الخاصة لا تُستعمل إلا
   // عند يقين عالٍ بطلب صريح واضح، وإلا رجعنا للعامة المحايدة.
-  var fillerAudio = null, lastFillers = [], fillerSeq = 0, fillerGate = null, fillerCache = {}, fillerTimer = null, speakSeq = 0;
+  var fillerAudio = null, lastFillers = [], fillerSeq = 0, fillerGate = null, fillerCache = {}, fillerTimer = null, fillerLongTimer = null, fillerWaiting = false, speakSeq = 0;
+  // قصيرة إن كان الرد قريباً، وطويلة طبيعية إن طال الانتظار فعلاً.
+  // عبارات «فهمتك» لا تُقال إلا حيث شرح الزائر شيئاً أو سأل أو طلب،
+  // لا في تحية أو نكتة أو رسم أو سؤال عن مالك، حتى لا تخالف كلامه أبداً.
   var FILLERS = {
     ar: {
-      greeting: ['أهلاً بك، لحظة واحدة.', 'يا هلا، ثواني بس.', 'أهلاً وسهلاً، أنا معك.', 'مرحباً بك، لحظة وأرجع لك.', 'يا هلا بك، تمام، ثواني.', 'أهلاً، معك معك، لحظة.'],
-      how: ['لحظة واحدة، أرتبها لك.', 'تمام، ثواني وأشرح لك.', 'دعني أشوف، لحظة.', 'طيب، لحظة وأوضحها لك.', 'ثواني بس، أجهزها لك.', 'أنا معك، لحظة واحدة.', 'ثواني وأشوف لك الموضوع برواق.', 'خليني أشوف لك الإجابة الصحيحة من شان ما أغلط.'],
-      price: ['لحظة، دعني أتحقق لك.', 'تمام، ثواني وأشوف لك.', 'دعني أتأكد، لحظة واحدة.', 'طيب، لحظة وأرجع لك.', 'ثواني بس، أشوف التفاصيل.', 'أنا معك، لحظة.', 'لحظة شوي، خليني أدقق بالموضوع.', 'خليني أشوف لك الإجابة الصحيحة من شان ما أغلط.'],
-      joke: ['لحظة واحدة، استعد.', 'تمام، ثواني بس.', 'طيب، لحظة وأقولها لك.', 'أنا معك، ثواني.', 'دعني أشوف، لحظة.', 'حاضر، لحظة واحدة.'],
-      image: ['لحظة، أجهزها لك.', 'تمام، ثواني بس.', 'طيب، لحظة واحدة.', 'أنا معك، أرتبها لك.', 'ثواني، وأرجع لك.', 'حاضر، لحظة.'],
-      malek: ['لحظة واحدة، وأخبرك.', 'تمام، ثواني بس.', 'دعني أشوف، لحظة.', 'طيب، لحظة وأرجع لك.', 'أنا معك، ثواني.', 'حاضر، لحظة واحدة.'],
-      question: ['سؤال جميل جداً، خليني أشوف.', 'سؤال حلو، لحظة وأجاوبك.', 'ممم، سؤال مهم، دعني أتأكد.', 'سؤال جميل، ثواني وأخبرك.', 'هذا سؤال يستحق التفكير، لحظة.', 'سؤال رائع، خليني أرتب الجواب.', 'لحظة شوي، خليني أدقق بالموضوع.', 'خلينا نشوف الآن، خليك معي.', 'ثواني وأشوف لك الموضوع برواق.', 'خليني أشوف لك الإجابة الصحيحة من شان ما أغلط.'],
-      request: ['حاضر، لحظة واحدة.', 'تمام، ثواني وأجهزها لك.', 'طيب، دعني أشوف.', 'أنا معك، لحظة.', 'ثواني بس، وأرجع لك.', 'حاضر، تمام، لحظة.', 'خلينا نشوف الآن، خليك معي.', 'ثواني وأشوف لك الموضوع برواق.'],
-      general: ['لحظة واحدة.', 'تمام، ثواني.', 'دعني أشوف.', 'أنا معك، لحظة.', 'ثواني بس.', 'خليني أتأكد، لحظة.', 'لحظة وأرجع لك.', 'تمام، لحظة.', 'دعني أرتبها، ثواني.', 'ثانية واحدة.', 'معك معك، لحظة.', 'طيب، ثواني بس.', 'خلينا نشوف الآن، خليك معي.']
+      greeting: { short: ['أهلاً بك، لحظة واحدة.', 'يا هلا، ثواني بس.', 'أهلاً وسهلاً، أنا معك.', 'مرحباً بك، لحظة وأرجع لك.'], long: ['أهلاً بك، أنا معك، لحظة واحدة وأرجع لك.'] },
+      how: { short: ['تمام، ثواني وأشرح لك.', 'خليني أشوف، لحظة.', 'طيب، لحظة وأوضحها لك.', 'أنا معك، لحظة واحدة.'], long: ['أوكي فهمتك الآن، انتظر خليني أفكر بالموضوع وأجيب لك الجواب الصحيح.', 'آها الآن فهمتك، خليني بس أفكر وأطلع لك الجواب الصح.', 'انتظر لحظة، خليني بس أشوف من شان ما أخربط وأجيب لك الإجابة الصحيحة.', 'آها فهمتك، فهمت إيش تقصد بالضبط، خليني أرتب لك الشرح.'] },
+      price: { short: ['لحظة، خليني أتحقق لك.', 'تمام، ثواني وأشوف لك.', 'خليني أتأكد، لحظة واحدة.', 'أنا معك، لحظة.'], long: ['أوكي فهمتك الآن، انتظر خليني أدقق بالموضوع وأجيب لك الجواب الصحيح.', 'انتظر لحظة، خليني بس أشوف من شان ما أخربط وأجيب لك الإجابة الصحيحة.', 'ثواني وأشوف لك الموضوع برواق، خليك معي.'] },
+      joke: { short: ['لحظة واحدة، استعد.', 'تمام، ثواني بس.', 'أنا معك، ثواني.', 'حاضر، لحظة واحدة.'], long: ['لحظة واحدة، خليني أختار لك نكتة حلوة.'] },
+      image: { short: ['لحظة، أجهزها لك.', 'تمام، ثواني بس.', 'أنا معك، لحظة.', 'حاضر، لحظة.'], long: ['تمام، خليني أجهزها لك على مهل، خليك معي.'] },
+      malek: { short: ['لحظة واحدة، وأخبرك.', 'تمام، ثواني بس.', 'خليني أشوف، لحظة.', 'أنا معك، ثواني.'], long: ['لحظة واحدة، خليني أخبرك عنه كما يليق به.'] },
+      question: { short: ['سؤال حلو، لحظة وأجاوبك.', 'خليني أشوف، لحظة.', 'تمام، ثواني وأخبرك.', 'أنا معك، لحظة واحدة.'], long: ['أوكي فهمتك الآن، انتظر خليني أفكر بالموضوع وأجيب لك الجواب الصحيح.', 'آها الآن فهمتك، خليني بس أفكر وأطلع لك الجواب الصح.', 'انتظر لحظة، خليني بس أشوف من شان ما أخربط وأجيب لك الإجابة الصحيحة.', 'آها فهمتك، فهمت إيش تقصد بالضبط، ثواني وأجاوبك.'] },
+      request: { short: ['حاضر، لحظة واحدة.', 'تمام، ثواني وأجهزها لك.', 'أنا معك، لحظة.', 'خلينا نشوف الآن، خليك معي.'], long: ['أوكي فهمتك الآن، انتظر خليني أفكر بالموضوع وأجهز لك كل شيء صح.', 'آها فهمتك، فهمت إيش تقصد بالضبط، خليني أجهزها لك.'] },
+      general: { short: ['لحظة واحدة.', 'تمام، ثواني.', 'خليني أشوف.', 'أنا معك، لحظة.', 'ثواني بس.', 'خلينا نشوف الآن، خليك معي.'], long: ['أوكي فهمتك الآن، انتظر خليني أفكر بالموضوع وأجيب لك الجواب الصحيح.', 'آها الآن فهمتك، خليني بس أفكر وأطلع لك الجواب الصح.', 'انتظر لحظة، خليني بس أشوف من شان ما أخربط وأجيب لك الإجابة الصحيحة.'] }
     },
     nl: {
-      greeting: ['Hallo, één momentje.', 'Welkom, heel even.', 'Hoi, ik ben er, één moment.', 'Hallo, heel even geduld.', 'Welkom, één momentje.', 'Hoi hoi, heel even.'],
-      how: ['Eén momentje, ik zet het op een rij.', 'Prima, heel even.', 'Laat me kijken, één moment.', 'Goed, één momentje.', 'Heel even, ik bereid het voor.', 'Ik ben er, één moment.', 'Een paar seconden, ik kijk het rustig voor je na.', 'Laat me het juiste antwoord voor je opzoeken, zodat ik geen fout maak.'],
-      price: ['Eén moment, ik kijk het na.', 'Prima, heel even.', 'Laat me het controleren, één momentje.', 'Goed, één moment.', 'Heel even, ik kijk naar de details.', 'Ik ben er, één momentje.', 'Een momentje, laat me het onderwerp goed nakijken.', 'Laat me het juiste antwoord voor je opzoeken, zodat ik geen fout maak.'],
-      joke: ['Eén momentje, maak je klaar.', 'Prima, heel even.', 'Goed, één moment.', 'Ik ben er, heel even.', 'Laat me kijken, één momentje.', 'Natuurlijk, één moment.'],
-      image: ['Eén moment, ik bereid het voor.', 'Prima, heel even.', 'Goed, één momentje.', 'Ik ben er, één moment.', 'Heel even geduld.', 'Natuurlijk, één momentje.'],
-      malek: ['Eén momentje, ik vertel het je.', 'Prima, heel even.', 'Laat me kijken, één moment.', 'Goed, één momentje.', 'Ik ben er, heel even.', 'Natuurlijk, één moment.'],
-      question: ['Mooie vraag, laat me kijken.', 'Goede vraag, één momentje.', 'Mmm, belangrijke vraag, laat me het controleren.', 'Mooie vraag, heel even.', 'Dat is een vraag om over na te denken, één moment.', 'Leuke vraag, ik zet het antwoord op een rij.', 'Een momentje, laat me het onderwerp goed nakijken.', 'Laten we nu kijken, blijf even bij me.', 'Een paar seconden, ik kijk het rustig voor je na.', 'Laat me het juiste antwoord voor je opzoeken, zodat ik geen fout maak.'],
-      request: ['Natuurlijk, één momentje.', 'Prima, heel even.', 'Goed, laat me kijken.', 'Ik ben er, één moment.', 'Heel even geduld.', 'Natuurlijk, één moment.', 'Laten we nu kijken, blijf even bij me.', 'Een paar seconden, ik kijk het rustig voor je na.'],
-      general: ['Eén momentje.', 'Prima, heel even.', 'Laat me kijken.', 'Ik ben er, één moment.', 'Heel even.', 'Laat me het controleren, één momentje.', 'Eén moment, ik kom zo terug.', 'Prima, één momentje.', 'Laat me het op een rij zetten, heel even.', 'Eén seconde.', 'Ik ben er, heel even.', 'Goed, één momentje.', 'Laten we nu kijken, blijf even bij me.']
+      greeting: { short: ['Hallo, één momentje.', 'Welkom, heel even.', 'Hoi, ik ben er, één moment.', 'Hallo, heel even geduld.'], long: ['Hallo, ik ben er, één momentje en ik kom zo terug.'] },
+      how: { short: ['Prima, heel even, ik leg het uit.', 'Laat me kijken, één moment.', 'Goed, één momentje.', 'Ik ben er, één moment.'], long: ['Oké, ik begrijp je nu. Wacht even, laat me nadenken en het juiste antwoord voor je zoeken.', 'Ah, nu begrijp ik je. Laat me even denken, dan geef ik je het juiste antwoord.', 'Wacht een moment, laat me goed kijken zodat ik geen fout maak.', 'Ah, ik begrijp precies wat je bedoelt. Eén momentje.'] },
+      price: { short: ['Eén moment, ik kijk het na.', 'Prima, heel even.', 'Laat me het controleren, één momentje.', 'Ik ben er, één momentje.'], long: ['Oké, ik begrijp je nu. Wacht even, laat me het goed nakijken.', 'Wacht een moment, laat me goed kijken zodat ik geen fout maak.', 'Een paar seconden, ik kijk het rustig voor je na. Blijf even bij me.'] },
+      joke: { short: ['Eén momentje, maak je klaar.', 'Prima, heel even.', 'Ik ben er, heel even.', 'Natuurlijk, één moment.'], long: ['Eén momentje, laat me een leuke grap voor je kiezen.'] },
+      image: { short: ['Eén moment, ik bereid het voor.', 'Prima, heel even.', 'Ik ben er, één moment.', 'Natuurlijk, één momentje.'], long: ['Prima, laat me het rustig voor je klaarzetten. Blijf even bij me.'] },
+      malek: { short: ['Eén momentje, ik vertel het je.', 'Prima, heel even.', 'Laat me kijken, één moment.', 'Ik ben er, heel even.'], long: ['Eén momentje, laat me je over hem vertellen zoals het hoort.'] },
+      question: { short: ['Goede vraag, één momentje.', 'Laat me kijken, één moment.', 'Prima, heel even.', 'Ik ben er, één moment.'], long: ['Oké, ik begrijp je nu. Wacht even, laat me nadenken en het juiste antwoord voor je zoeken.', 'Ah, nu begrijp ik je. Laat me even denken, dan geef ik je het juiste antwoord.', 'Wacht een moment, laat me goed kijken zodat ik geen fout maak.', 'Ah, ik begrijp precies wat je bedoelt. Eén momentje.'] },
+      request: { short: ['Natuurlijk, één momentje.', 'Prima, heel even.', 'Ik ben er, één moment.', 'Laten we nu kijken, blijf even bij me.'], long: ['Oké, ik begrijp je nu. Wacht even, laat me nadenken en alles goed voor je klaarzetten.', 'Ah, ik begrijp precies wat je bedoelt. Laat me het voor je klaarzetten.'] },
+      general: { short: ['Eén momentje.', 'Prima, heel even.', 'Laat me kijken.', 'Ik ben er, één moment.', 'Heel even.', 'Laten we nu kijken, blijf even bij me.'], long: ['Oké, ik begrijp je nu. Wacht even, laat me nadenken en het juiste antwoord voor je zoeken.', 'Ah, nu begrijp ik je. Laat me even denken, dan geef ik je het juiste antwoord.', 'Wacht een moment, laat me goed kijken zodat ik geen fout maak.'] }
     }
   };
   function classifyFiller(text) {
@@ -661,15 +664,35 @@
   function cancelScheduledFiller() {
     if (fillerTimer) { clearTimeout(fillerTimer); fillerTimer = null; }
   }
+  function cancelLongFiller() {
+    fillerWaiting = false;
+    if (fillerLongTimer) { clearTimeout(fillerLongTimer); fillerLongTimer = null; }
+  }
   function scheduleFiller(said) {
     cancelScheduledFiller();
+    cancelLongFiller();
+    fillerWaiting = true;
+    // رد قريب: عبارة قصيرة فقط. انتظار طويل فعلاً: عبارة أطول طبيعية
+    // بعد انتهاء القصيرة، فلا صمت طويل ولا عبارة طويلة بلا داعٍ.
     fillerTimer = setTimeout(function () {
       fillerTimer = null;
-      playFiller(said); // تأخر الرد عن 900ms، الآن فقط تُنطق العبارة
+      if (fillerWaiting) playFiller(said, 'short');
     }, 900);
+    fillerLongTimer = setTimeout(function () {
+      fillerLongTimer = null;
+      if (!fillerWaiting) return;
+      var gate = fillerGate;
+      if (gate && gate.audio && !gate.audio.ended) {
+        gate.promise.then(function () { if (fillerWaiting) playFiller(said, 'long'); });
+      } else if (!gate || gate.settled) {
+        playFiller(said, 'long');
+      }
+      // إن كان صوت القصيرة ما زال يُجهَّز فلا نبدأ الطويلة فوقه.
+    }, 4500);
   }
   function stopFiller() {
     cancelScheduledFiller();
+    cancelLongFiller();
     fillerSeq++;
     var gate = fillerGate;
     if (gate && gate.audio) { try { gate.audio.pause(); } catch (e) {} }
@@ -681,6 +704,7 @@
   // يُجهَّز) فإلغاؤها ليس قطعاً، ويبدأ الرد فوراً دون تأخير.
   function afterFiller(done) {
     cancelScheduledFiller();
+    cancelLongFiller();
     var gate = fillerGate;
     if (!gate || gate.settled) { done(); return; }
     if (!gate.audio) { stopFiller(); done(); return; }
@@ -700,10 +724,10 @@
       : 8000;
     safety = setTimeout(once, Math.min(12000, Math.max(3000, remain)));
   }
-  function playFiller(said) {
+  function playFiller(said, tier) {
     if (!callActive || pub.fillerEnabled === false || !voiceReady || ownerPlaying) return;
     var lang = /[\u0600-\u06FF]/.test(said) ? 'ar' : 'nl';
-    var list = FILLERS[lang][classifyFiller(said)];
+    var list = FILLERS[lang][classifyFiller(said)][tier === 'long' ? 'long' : 'short'];
     var choices = list.filter(function (x) { return lastFillers.indexOf(x) === -1; });
     if (!choices.length) choices = list;
     var phrase = choices[Math.floor(Math.random() * choices.length)] || list[0];

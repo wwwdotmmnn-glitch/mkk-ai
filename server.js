@@ -1484,24 +1484,24 @@ async function weatherReply(text, history) {
 
     if (ar) {
       if (tomorrow) {
-        return `طقس غداً في ${name}: ${dayDesc}، الحرارة بين ${min} و${max} درجة، `
-          + `احتمال المطر ${rain === null ? 'غير مؤكد' : rain + '%'}، والرياح حتى ${windMax} كم/ساعة.\n\nالمصدر: Open-Meteo`;
+        return `طقس غداً في ${name}: ${dayDesc}، الحرارة بين ${arNum(min)} و${arNum(max)} درجة، `
+          + `احتمال المطر ${rain === null ? 'غير مؤكد' : arNum(rain) + ' بالمئة'}، والرياح حتى ${arNum(windMax)} كيلومتراً في الساعة.\n\nالمصدر: Open-Meteo`;
       }
       const cur = data.current || {};
       const now = round(cur.temperature_2m);
       const windNow = round(cur.wind_speed_10m);
-      return `طقس اليوم في ${name}: الآن ${now} درجة و${desc(cur.weather_code)}، `
-        + `والحرارة اليوم بين ${min} و${max} درجة، احتمال المطر ${rain === null ? 'غير مؤكد' : rain + '%'}، `
-        + `والرياح الآن ${windNow} كم/ساعة وحتى ${windMax} كم/ساعة.\n\nالمصدر: Open-Meteo`;
+      return `طقس اليوم في ${name}: الآن ${arNum(now)} درجة و${desc(cur.weather_code)}، `
+        + `والحرارة اليوم بين ${arNum(min)} و${arNum(max)} درجة، احتمال المطر ${rain === null ? 'غير مؤكد' : arNum(rain) + ' بالمئة'}، `
+        + `والرياح الآن ${arNum(windNow)} كيلومتراً في الساعة وحتى ${arNum(windMax)} كيلومتراً في الساعة.\n\nالمصدر: Open-Meteo`;
     }
     if (tomorrow) {
-      return `Het weer morgen in ${name}: ${dayDesc}, tussen ${min} en ${max} graden, `
-        + `kans op regen ${rain === null ? 'onzeker' : rain + '%'}, wind tot ${windMax} km/u.\n\nBron: Open-Meteo`;
+      return `Het weer morgen in ${name}: ${dayDesc}, tussen ${nlNum(min)} en ${nlNum(max)} graden, `
+        + `kans op regen ${rain === null ? 'onzeker' : nlNum(rain) + ' procent'}, wind tot ${nlNum(windMax)} kilometer per uur.\n\nBron: Open-Meteo`;
     }
     const cur = data.current || {};
-    return `Het weer vandaag in ${name}: nu ${round(cur.temperature_2m)} graden en ${desc(cur.weather_code)}, `
-      + `vandaag tussen ${min} en ${max} graden, kans op regen ${rain === null ? 'onzeker' : rain + '%'}, `
-      + `wind nu ${round(cur.wind_speed_10m)} km/u en tot ${windMax} km/u.\n\nBron: Open-Meteo`;
+    return `Het weer vandaag in ${name}: nu ${nlNum(round(cur.temperature_2m))} graden en ${desc(cur.weather_code)}, `
+      + `vandaag tussen ${nlNum(min)} en ${nlNum(max)} graden, kans op regen ${rain === null ? 'onzeker' : nlNum(rain) + ' procent'}, `
+      + `wind nu ${nlNum(round(cur.wind_speed_10m))} kilometer per uur en tot ${nlNum(windMax)} kilometer per uur.\n\nBron: Open-Meteo`;
   } catch (e) {
     console.log('Weather (Open-Meteo) error: ' + String(e && e.message ? e.message : e).slice(0, 200));
     return fail;
@@ -1511,6 +1511,31 @@ async function weatherReply(text, history) {
 // ---------------------------------------------------------------------------
 // الوقت والتاريخ فوراً من الخادم بتوقيت بروكسل، دون بحث ودون نموذج
 // ---------------------------------------------------------------------------
+// أرقام مكتوبة بالحروف حتى ينطقها الصوت صحيحة، فالأرقام والرموز
+// مثل 16:37 تُنطق خطأ غالباً. تستعمل للساعة والتاريخ.
+function arNum(n) {
+  if (n === null || n === undefined || Number.isNaN(Number(n))) return '';
+  if (n < 0) return 'ناقص ' + arNum(-n);
+  const ones = ['صفر', 'واحد', 'اثنان', 'ثلاثة', 'أربعة', 'خمسة', 'ستة', 'سبعة', 'ثمانية', 'تسعة', 'عشرة', 'أحد عشر', 'اثنا عشر', 'ثلاثة عشر', 'أربعة عشر', 'خمسة عشر', 'ستة عشر', 'سبعة عشر', 'ثمانية عشر', 'تسعة عشر'];
+  const tens = ['', '', 'عشرون', 'ثلاثون', 'أربعون', 'خمسون', 'ستون', 'سبعون', 'ثمانون', 'تسعون'];
+  if (n < 20) return ones[n];
+  if (n < 100) { const o = n % 10, t = Math.floor(n / 10); return o ? ones[o] + ' و' + tens[t] : tens[t]; }
+  if (n < 1000) { const h = Math.floor(n / 100), r = n % 100; const hw = h === 1 ? 'مئة' : h === 2 ? 'مئتان' : ones[h] + 'مئة'; return r ? hw + ' و' + arNum(r) : hw; }
+  const th = Math.floor(n / 1000), r = n % 1000;
+  const tw = th === 1 ? 'ألف' : th === 2 ? 'ألفان' : arNum(th) + ' آلاف';
+  return r ? tw + ' و' + arNum(r) : tw;
+}
+function nlNum(n) {
+  if (n === null || n === undefined || Number.isNaN(Number(n))) return '';
+  if (n < 0) return 'min ' + nlNum(-n);
+  const ones = ['nul', 'een', 'twee', 'drie', 'vier', 'vijf', 'zes', 'zeven', 'acht', 'negen', 'tien', 'elf', 'twaalf', 'dertien', 'veertien', 'vijftien', 'zestien', 'zeventien', 'achttien', 'negentien'];
+  const tens = ['', '', 'twintig', 'dertig', 'veertig', 'vijftig', 'zestig', 'zeventig', 'tachtig', 'negentig'];
+  if (n < 20) return ones[n];
+  if (n < 100) { const o = n % 10, t = Math.floor(n / 10); return o ? ones[o] + 'en' + tens[t] : tens[t]; }
+  if (n < 1000) { const h = Math.floor(n / 100), r = n % 100; return (h === 1 ? 'honderd' : ones[h] + 'honderd') + (r ? nlNum(r) : ''); }
+  const th = Math.floor(n / 1000), r = n % 1000;
+  return (th === 1 ? 'duizend' : nlNum(th) + 'duizend') + (r ? nlNum(r) : '');
+}
 function timeReply(text) {
   const t = normalizeForSearchCheck(text);
   const has = (patterns) => patterns.some((re) => re.test(t));
@@ -1525,21 +1550,34 @@ function timeReply(text) {
   ]);
   if (!asksTime && !asksDate) return null;
   const ar = /[\u0600-\u06FF]/.test(String(text || ''));
-  const now = new Date();
-  const datePart = new Intl.DateTimeFormat(ar ? 'ar-BE' : 'nl-BE', {
+  const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Europe/Brussels', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
-  }).format(now);
-  const timePart = new Intl.DateTimeFormat(ar ? 'ar-BE' : 'nl-BE', {
-    timeZone: 'Europe/Brussels', hour: '2-digit', minute: '2-digit', hour12: false,
-  }).format(now);
+    hour: 'numeric', minute: 'numeric', hour12: false,
+  }).formatToParts(new Date());
+  const get = (type) => (parts.find((x) => x.type === type) || {}).value || '';
+  const hour = parseInt(get('hour'), 10) % 24;
+  const minute = parseInt(get('minute'), 10);
+  const day = parseInt(get('day'), 10);
+  const year = parseInt(get('year'), 10);
+  const weekdayAr = { Monday: 'الاثنين', Tuesday: 'الثلاثاء', Wednesday: 'الأربعاء', Thursday: 'الخميس', Friday: 'الجمعة', Saturday: 'السبت', Sunday: 'الأحد' }[get('weekday')];
+  const monthAr = { January: 'يناير', February: 'فبراير', March: 'مارس', April: 'أبريل', May: 'مايو', June: 'يونيو', July: 'يوليو', August: 'أغسطس', September: 'سبتمبر', October: 'أكتوبر', November: 'نوفمبر', December: 'ديسمبر' }[get('month')];
+  const weekdayNl = { Monday: 'maandag', Tuesday: 'dinsdag', Wednesday: 'woensdag', Thursday: 'donderdag', Friday: 'vrijdag', Saturday: 'zaterdag', Sunday: 'zondag' }[get('weekday')];
+  const monthNl = { January: 'januari', February: 'februari', March: 'maart', April: 'april', May: 'mei', June: 'juni', July: 'juli', August: 'augustus', September: 'september', October: 'oktober', November: 'november', December: 'december' }[get('month')];
   if (ar) {
-    if (asksTime && asksDate) return `الآن في بروكسل الساعة ${timePart}، واليوم ${datePart}.`;
-    if (asksTime) return `الآن في بروكسل الساعة ${timePart}، واليوم ${datePart}.`;
-    return `اليوم ${datePart}، والساعة الآن في بروكسل ${timePart}.`;
+    const hour12 = hour % 12 === 0 ? 12 : hour % 12;
+    const hourWord = ['الثانية عشرة', 'الواحدة', 'الثانية', 'الثالثة', 'الرابعة', 'الخامسة', 'السادسة', 'السابعة', 'الثامنة', 'التاسعة', 'العاشرة', 'الحادية عشرة'][hour12 % 12];
+    const period = hour < 5 ? 'ليلاً' : hour < 12 ? 'صباحاً' : hour < 15 ? 'ظهراً' : hour < 21 ? 'مساءً' : 'ليلاً';
+    const minuteWord = minute === 0 ? 'تماماً' : minute === 15 ? 'والربع' : minute === 30 ? 'والنصف' : minute === 45 ? 'إلا ربعاً'
+      : 'و' + arNum(minute).replace('عشرون','عشرين').replace('ثلاثون','ثلاثين').replace('أربعون','أربعين').replace('خمسون','خمسين') + (minute === 1 ? ' دقيقة' : minute === 2 ? ' دقيقتان' : minute <= 10 ? ' دقائق' : ' دقيقة');
+    const timePart = 'الساعة ' + hourWord + ' ' + minuteWord + ' ' + period;
+    const datePart = weekdayAr + '، ' + arNum(day) + ' ' + monthAr + ' سنة ' + arNum(year);
+    if (asksTime) return 'الآن في بروكسل ' + timePart + '، واليوم ' + datePart + '.';
+    return 'اليوم ' + datePart + '، والآن في بروكسل ' + timePart + '.';
   }
-  if (asksTime && asksDate) return `Het is nu ${timePart} in Brussel, en vandaag is het ${datePart}.`;
-  if (asksTime) return `Het is nu ${timePart} in Brussel, en vandaag is het ${datePart}.`;
-  return `Vandaag is het ${datePart}, en het is nu ${timePart} in Brussel.`;
+  const timePart = nlNum(hour) + ' uur' + (minute === 0 ? '' : ' ' + nlNum(minute));
+  const datePart = weekdayNl + ' ' + nlNum(day) + ' ' + monthNl + ' ' + nlNum(year);
+  if (asksTime) return 'Het is nu ' + timePart + ' in Brussel, en vandaag is het ' + datePart + '.';
+  return 'Vandaag is het ' + datePart + ', en het is nu ' + timePart + ' in Brussel.';
 }
 
 
@@ -1786,11 +1824,11 @@ async function ratesReply(text, history) {
         : '';
       if (ar) {
         return `سعر ${name} الآن: الأونصة ${fmtNum(eurOz, true)} يورو (${fmtNum(metal.priceUsd, true)} دولار)، `
-          + `وغرام عيار ${karat} نحو ${fmtNum(gram, true)} يورو.`
+          + `وغرام عيار ${arNum(karat)} نحو ${fmtNum(gram, true)} يورو.`
           + `${when ? ` آخر تحديث ${when} بتوقيت بروكسل.` : ''}\n\nالمصدر: gold-api وسعر صرف البنك المركزي الأوروبي ${dateLine}`;
       }
       return `De ${name}prijs nu: ${fmtNum(eurOz, false)} euro per troy ounce (${fmtNum(metal.priceUsd, false)} dollar), `
-        + `en een gram ${karat} karaat ongeveer ${fmtNum(gram, false)} euro.`
+        + `en een gram ${nlNum(karat)} karaat ongeveer ${fmtNum(gram, false)} euro.`
         + `${when ? ` Laatste update ${when} Brusselse tijd.` : ''}\n\nBron: gold-api en ECB-wisselkoers ${dateLine}`;
     }
     if (curs.some((c) => !(fx.rates[c.code] > 0))) return fail;
@@ -1816,10 +1854,10 @@ async function ratesReply(text, history) {
       const c = curs[0];
       const eur = CURRENCIES[0];
       return ar
-        ? `سعر الصرف ${dateLine}: 1 يورو = ${fmtNum(rate('EUR', c.code), true)} ${nameOf(c)}، `
-          + `و1 ${nameOf(c)} = ${fmtNum(rate(c.code, 'EUR'), true)} يورو.\n\nالمصدر: ${sourceFor([c.code])}`
-        : `Wisselkoers ${dateLine}: 1 euro = ${fmtNum(rate('EUR', c.code), false)} ${nameOf(c)}, `
-          + `en 1 ${nameOf(c)} = ${fmtNum(rate(c.code, 'EUR'), false)} euro.\n\nBron: ${sourceFor([c.code])}`;
+        ? `سعر الصرف ${dateLine}: يورو واحد = ${fmtNum(rate('EUR', c.code), true)} ${nameOf(c)}، `
+          + `و${nameOf(c)} واحد = ${fmtNum(rate(c.code, 'EUR'), true)} يورو.\n\nالمصدر: ${sourceFor([c.code])}`
+        : `Wisselkoers ${dateLine}: een euro = ${fmtNum(rate('EUR', c.code), false)} ${nameOf(c)}, `
+          + `en een ${nameOf(c)} = ${fmtNum(rate(c.code, 'EUR'), false)} euro.\n\nBron: ${sourceFor([c.code])}`;
     }
     // سؤال صرف عام: أهم العملات مقابل اليورو.
     const main = ['USD', 'GBP', 'CHF', 'TRY'].map((code) => CURRENCIES.find((c) => c.code === code));
