@@ -192,6 +192,17 @@
         return v.toString(16);
       });
   var visitorName = null;
+  // اسم اللاعب يأتي من الألعاب عبر الموقع الرئيسي فقط، دون أي حقل اسم هنا.
+  function cleanVisitorName(v) {
+    v = String(v || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
+    return v || null;
+  }
+  try { visitorName = cleanVisitorName(new URLSearchParams(location.search).get('player')); } catch (e) {}
+  window.addEventListener('message', function (e) {
+    if (e.origin !== 'https://mkk-hub.vercel.app') return;
+    if (!e.data || e.data.type !== 'mkk-player-name') return;
+    visitorName = cleanVisitorName(e.data.name);
+  });
   var history = [];
 
   function addMessage(role, text) {
