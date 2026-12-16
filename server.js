@@ -3140,7 +3140,9 @@ app.post('/api/visits', async (req, res) => {
 // صوت مالك بعد انتهاء اشتراك ElevenLabs. المفاتيح في متغيرات البيئة فقط.
 const voiceHits = new Map();
 
-async function ttsElevenLabs(text, settings, voiceIdOverride) {
+// calm لعبارات ملء الانتظار وحدها: تُولَّد أبطأ وأهدأ من الرد العادي،
+// فلا ينطقها الصوت بسرعة في بدايتها. الرد نفسه دون أي إبطاء.
+async function ttsElevenLabs(text, settings, voiceIdOverride, calm) {
   const apiKey = process.env.ELEVENLABS_API_KEY;
   const voiceId = voiceIdOverride || settings.activeVoiceId || settings.voiceId || process.env.ELEVENLABS_VOICE_ID;
   if (!apiKey || !voiceId) throw new Error('elevenlabs_not_configured');
@@ -3150,14 +3152,22 @@ async function ttsElevenLabs(text, settings, voiceIdOverride) {
     body: JSON.stringify({
       text,
       model_id: settings.ttsModel,
-      voice_settings: { stability: settings.voiceStability, similarity_boost: settings.voiceSimilarity },
+      voice_settings: calm
+        ? {
+            // ثبات أعلى لنبرة هادئة، وسرعة أبطأ قليلاً؛ ومع إبطاء
+            // التشغيل في المتصفح تصير العبارة هادئة بطيئة بوضوح.
+            stability: Math.min(0.85, (settings.voiceStability ?? 0.5) + 0.25),
+            similarity_boost: settings.voiceSimilarity,
+            speed: 0.95,
+          }
+        : { stability: settings.voiceStability, similarity_boost: settings.voiceSimilarity },
     }),
   });
   if (!r.ok) throw new Error(`elevenlabs_${r.status}`);
   return Buffer.from(await r.arrayBuffer());
 }
 
-async function ttsFishAudio(text, settings) {
+async function ttsFishAudio(text, settings, calm) {
   const apiKey = process.env.FISH_API_KEY;
   const referenceId = settings.fishVoiceId || process.env.FISH_VOICE_ID;
   if (!apiKey || !referenceId) throw new Error('fish_not_configured');
@@ -3168,7 +3178,9 @@ async function ttsFishAudio(text, settings) {
       'Content-Type': 'application/json',
       model: settings.fishModel || 's3-pro-free',
     },
-    body: JSON.stringify({ text, reference_id: referenceId, format: 'mp3' }),
+    body: JSON.stringify(calm
+      ? { text, reference_id: referenceId, format: 'mp3', prosody: { speed: 0.92, volume: 0 } }
+      : { text, reference_id: referenceId, format: 'mp3' }),
   });
   if (!r.ok) throw new Error(`fish_${r.status}`);
   return Buffer.from(await r.arrayBuffer());
@@ -3201,13 +3213,16 @@ app.post('/api/voice', async (req, res) => {
     settings = await ensureFreshSettings();
     sessionVoiceId = voiceIdFromToken(settings, req.body.voiceToken);
   }
+  // عبارة انتظار هادئة بطيئة فقط عندما يطلبها المتصفح صراحة لهذه
+  // العبارة؛ أي رد عادي يبقى بسرعته ونبرته كما هما تماماً.
+  const calm = Boolean(req.body && req.body.calm === true);
   const order = (sessionVoiceId || settings.activeVoiceId)
-    ? [['elevenlabs', (t, st) => ttsElevenLabs(t, st, sessionVoiceId)]]
+    ? [['elevenlabs', (t, st) => ttsElevenLabs(t, st, sessionVoiceId, calm)]]
     : settings.voiceProvider === 'fish'
-    ? [['fish', ttsFishAudio], ['elevenlabs', ttsElevenLabs]]
+    ? [['fish', (t, st) => ttsFishAudio(t, st, calm)], ['elevenlabs', (t, st) => ttsElevenLabs(t, st, null, calm)]]
     : settings.voiceProvider === 'elevenlabs'
-      ? [['elevenlabs', ttsElevenLabs]]
-      : [['elevenlabs', ttsElevenLabs], ['fish', ttsFishAudio]];
+      ? [['elevenlabs', (t, st) => ttsElevenLabs(t, st, null, calm)]]
+      : [['elevenlabs', (t, st) => ttsElevenLabs(t, st, null, calm)], ['fish', (t, st) => ttsFishAudio(t, st, calm)]];
   const errors = [];
   for (const [name, fn] of order) {
     try {

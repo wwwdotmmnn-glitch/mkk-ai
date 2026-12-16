@@ -598,6 +598,12 @@
   // (لا «سؤال جميل» ولا افتراض لما قاله)، والعبارة الخاصة لا تُستعمل إلا
   // عند يقين عالٍ بطلب صريح واضح، وإلا رجعنا للعامة المحايدة.
   var fillerAudio = null, lastFillers = [], fillerSeq = 0, fillerGate = null, fillerCache = {}, fillerTimer = null, fillerLongTimer = null, fillerWaiting = false, speakSeq = 0;
+  // عبارة الانتظار وحدها تُنطق ببطء وهدوء، أبطأ من الرد العادي وبنبرة
+  // هادئة، في الصوت المستنسخ وصوت الجهاز معاً. الرد نفسه لا يُبطأ أبداً:
+  // صوته يبقى بسرعته الطبيعية كاملة.
+  var FILLER_PLAYBACK_RATE = 0.88; // تشغيل صوت العبارة المستنسخ أبطأ بهدوء
+  var FILLER_DEVICE_RATE = 0.84;   // صوت الجهاز: أبطأ من سرعته العادية (1)
+  var FILLER_DEVICE_PITCH = 0.95;  // نبرة أهدأ قليلاً دون تغيير الصوت
   // قصيرة إن كان الرد قريباً، وطويلة طبيعية إن طال الانتظار فعلاً.
   // عبارات «فهمتك» لا تُقال إلا حيث شرح الزائر شيئاً أو سأل أو طلب،
   // لا في تحية أو نكتة أو رسم أو سؤال عن مالك، حتى لا تخالف كلامه أبداً.
@@ -682,7 +688,7 @@
       fillerLongTimer = null;
       if (!fillerWaiting) return;
       var gate = fillerGate;
-      if (gate && gate.audio && !gate.audio.ended) {
+      if (gate && gate.started && !gate.settled) {
         gate.promise.then(function () { if (fillerWaiting) playFiller(said, 'long'); });
       } else if (!gate || gate.settled) {
         playFiller(said, 'long');
@@ -695,7 +701,8 @@
     cancelLongFiller();
     fillerSeq++;
     var gate = fillerGate;
-    if (gate && gate.audio) { try { gate.audio.pause(); } catch (e) {} }
+    if (gate && gate.stop) { try { gate.stop(); } catch (e) {} }
+    else if (gate && gate.audio) { try { gate.audio.pause(); } catch (e) {} }
     if (fillerAudio) { try { fillerAudio.pause(); } catch (e) {} fillerAudio = null; }
     settleFiller(gate);
   }
@@ -707,8 +714,8 @@
     cancelLongFiller();
     var gate = fillerGate;
     if (!gate || gate.settled) { done(); return; }
-    if (!gate.audio) { stopFiller(); done(); return; }
-    if (gate.audio.ended) { settleFiller(gate); done(); return; }
+    if (!gate.started) { stopFiller(); done(); return; }
+    if (gate.audio && gate.audio.ended) { settleFiller(gate); done(); return; }
     var called = false, safety = null;
     function once() {
       if (called) return;
@@ -719,13 +726,13 @@
     gate.promise.then(once);
     // أمان فقط حتى لا يعلق الرد إن لم يصل حدث انتهاء الصوت أبداً:
     // المهلة بقدر ما تبقى من العبارة فعلاً مع هامش، فلا تقطعها في العادة.
-    var remain = (isFinite(gate.audio.duration) && gate.audio.duration > 0)
-      ? Math.max(0, (gate.audio.duration - gate.audio.currentTime) * 1000) + 2000
+    var remain = (gate.audio && isFinite(gate.audio.duration) && gate.audio.duration > 0)
+      ? Math.max(0, ((gate.audio.duration - gate.audio.currentTime) / (gate.audio.playbackRate || 1)) * 1000) + 2000
       : 8000;
     safety = setTimeout(once, Math.min(12000, Math.max(3000, remain)));
   }
   function playFiller(said, tier) {
-    if (!callActive || pub.fillerEnabled === false || !voiceReady || ownerPlaying) return;
+    if (!callActive || pub.fillerEnabled === false || ownerPlaying) return;
     var lang = /[\u0600-\u06FF]/.test(said) ? 'ar' : 'nl';
     var list = FILLERS[lang][classifyFiller(said)][tier === 'long' ? 'long' : 'short'];
     var choices = list.filter(function (x) { return lastFillers.indexOf(x) === -1; });
@@ -734,23 +741,47 @@
     lastFillers.push(phrase);
     if (lastFillers.length > 2) lastFillers.shift();
     var seq = ++fillerSeq;
-    var gate = { seq: seq, audio: null, settled: false, resolve: null, promise: null };
+    var gate = { seq: seq, audio: null, started: false, stop: null, settled: false, resolve: null, promise: null };
     gate.promise = new Promise(function (resolve) { gate.resolve = resolve; });
     fillerGate = gate;
+    // صوت الجهاز: العبارة نفسها ببطء وهدوء، أبطأ من الرد العادي.
+    function startDevice() {
+      if (seq !== fillerSeq || gate.settled || !callActive || ownerPlaying) { settleFiller(gate); return; }
+      if (!('speechSynthesis' in window)) { settleFiller(gate); return; }
+      var u = new SpeechSynthesisUtterance(phrase);
+      u.lang = lang === 'ar' ? 'ar-SA' : 'nl-NL';
+      u.rate = FILLER_DEVICE_RATE;
+      u.pitch = FILLER_DEVICE_PITCH;
+      gate.stop = function () { try { window.speechSynthesis.cancel(); } catch (e) {} };
+      u.onstart = function () { gate.started = true; };
+      u.onend = function () { settleFiller(gate); };
+      u.onerror = function () { settleFiller(gate); };
+      gate.started = true;
+      try { window.speechSynthesis.speak(u); } catch (e) { settleFiller(gate); }
+    }
+    // دون صوت مستنسخ جاهز، عبارة الانتظار بصوت الجهاز الهادئ البطيء.
+    if (!voiceReady) { startDevice(); return; }
     // ذاكرة عبارات: العبارة نفسها لا تُطلب من الخادم مرتين في الجلسة،
     // فتُسمع فوراً ولا تستهلك رصيداً ولا حد طلبات الصوت كل مرة.
-    var cacheKey = (sessionVoiceToken ? 'wife|' : 'main|') + phrase;
+    var cacheKey = (sessionVoiceToken ? 'wife|' : 'main|') + 'calm|' + phrase;
     function startAudio(url) {
       if (seq !== fillerSeq || gate.settled || !callActive || ownerPlaying) { settleFiller(gate); return; }
       var audio = new Audio(url);
       gate.audio = audio;
       fillerAudio = audio;
+      // أبطأ وبهدوء، مع بقاء نبرة الصوت كما هي دون حدّة أو غلظة.
+      audio.playbackRate = FILLER_PLAYBACK_RATE;
+      try { audio.preservesPitch = true; } catch (e) {}
+      gate.stop = function () { try { audio.pause(); } catch (e) {} };
+      gate.started = true;
+      audio.onplay = function () { gate.started = true; };
       audio.onended = function () { settleFiller(gate); };
       audio.onerror = function () { settleFiller(gate); };
-      audio.play().catch(function () { settleFiller(gate); });
+      audio.play().then(function () { gate.started = true; }).catch(function () { settleFiller(gate); });
     }
     if (fillerCache[cacheKey]) { startAudio(fillerCache[cacheKey]); return; }
-    fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: phrase, voiceToken: sessionVoiceToken || undefined }) })
+    // calm: الخادم يولّد العبارة نفسها أبطأ وأهدأ من الرد العادي.
+    fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: phrase, calm: true, voiceToken: sessionVoiceToken || undefined }) })
       .then(function (r) {
         if (!r.ok) throw new Error('filler');
         var renewed = r.headers.get('X-Session-Voice-Token');
@@ -761,7 +792,12 @@
         var url = URL.createObjectURL(blob);
         fillerCache[cacheKey] = url; // حتى لو أُلغيت هذه المرة، تنفع لاحقاً
         startAudio(url);
-      }).catch(function () { settleFiller(gate); });
+      }).catch(function () {
+        // فشل الصوت المستنسخ لهذه العبارة: صوت الجهاز الهادئ بدل الصمت،
+        // ما دامت العبارة ما زالت مطلوبة ولم يجهز الرد بعد.
+        if (seq === fillerSeq && !gate.settled && callActive && !ownerPlaying) startDevice();
+        else settleFiller(gate);
+      });
   }
 
   function speak(fullText) {
