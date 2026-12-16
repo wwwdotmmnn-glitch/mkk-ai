@@ -12,8 +12,11 @@
 create table if not exists public.visitor_conversations (
   id uuid primary key default gen_random_uuid(),
   visitor_name text,
+  visitor_hint text,
   created_at timestamptz not null default now()
 );
+
+alter table public.visitor_conversations add column if not exists visitor_hint text;
 
 create table if not exists public.visitor_messages (
   id bigint generated always as identity primary key,

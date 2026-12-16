@@ -954,15 +954,50 @@ function cleanVisitorName(v) {
   return n || null;
 }
 
-async function ensureConversation(rawVisitorName, id) {
+// تلميح زائر لمالك فقط: جهاز ومتصفح ولغة ومدينة/دولة تقريبية من
+// ترويسات الطلب وVercel، دون أي نافذة موافقة ودون تغيير واجهة الزائر.
+function visitorHintFromReq(req) {
+  try {
+    const h = (req && req.headers) || {};
+    const ua = String(h['user-agent'] || '');
+    let device = 'جهاز غير معروف';
+    const androidModel = ua.match(/Android[^;]*;\s*([^;)]+?)(?:\s+Build\/|\))/i);
+    if (/iPhone/i.test(ua)) device = 'آيفون';
+    else if (/iPad/i.test(ua)) device = 'آيباد';
+    else if (/Android/i.test(ua)) device = 'أندرويد' + (androidModel && androidModel[1] ? ' (' + androidModel[1].trim().slice(0, 30) + ')' : '');
+    else if (/Windows/i.test(ua)) device = 'ويندوز';
+    else if (/Macintosh|Mac OS/i.test(ua)) device = 'ماك';
+    else if (/Linux/i.test(ua)) device = 'لينكس';
+    let browser = 'متصفح غير معروف';
+    if (/SamsungBrowser/i.test(ua)) browser = 'متصفح سامسونغ';
+    else if (/Edg\//i.test(ua)) browser = 'Edge';
+    else if (/OPR\/|Opera/i.test(ua)) browser = 'Opera';
+    else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+    else if (/CriOS|Chrome\//i.test(ua)) browser = 'Chrome';
+    else if (/Safari\//i.test(ua)) browser = 'Safari';
+    const lang = String(h['accept-language'] || '').split(',')[0].trim().slice(0, 20);
+    const dec = (v) => { try { return decodeURIComponent(String(v || '')).trim(); } catch (e) { return String(v || '').trim(); } };
+    const city = dec(h['x-vercel-ip-city']).slice(0, 60);
+    const region = dec(h['x-vercel-ip-country-region']).slice(0, 40);
+    const country = dec(h['x-vercel-ip-country']).slice(0, 10);
+    const place = [city, region, country].filter(Boolean).join('، ');
+    const parts = [device, browser];
+    if (lang) parts.push('لغة الجهاز: ' + lang);
+    if (place) parts.push('المكان التقريبي: ' + place);
+    return parts.join(' · ').slice(0, 220) || null;
+  } catch (e) { return null; }
+}
+
+async function ensureConversation(rawVisitorName, id, visitorHint) {
   const visitorName = cleanVisitorName(rawVisitorName);
   // Direct Postgres path (no API keys).
   if (process.env.DATABASE_URL) {
     try {
+      await ensureLiveTables();
       const cid = id || randomUUID();
       const r = await getPgPool().query(
-        'INSERT INTO public.visitor_conversations (id, visitor_name) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET visitor_name = COALESCE(EXCLUDED.visitor_name, public.visitor_conversations.visitor_name) RETURNING id',
-        [cid, visitorName || null]
+        'INSERT INTO public.visitor_conversations (id, visitor_name, visitor_hint) VALUES ($1, $2, $3) ON CONFLICT (id) DO UPDATE SET visitor_name = COALESCE(EXCLUDED.visitor_name, public.visitor_conversations.visitor_name), visitor_hint = COALESCE(public.visitor_conversations.visitor_hint, EXCLUDED.visitor_hint) RETURNING id',
+        [cid, visitorName || null, visitorHint || null]
       );
       if (r && r.rows && r.rows.length) return { id: r.rows[0].id, saved: true };
       // Row already existed (a later message in the same conversation
@@ -975,13 +1010,18 @@ async function ensureConversation(rawVisitorName, id) {
     }
   }
   const body = { visitor_name: visitorName || null };
+  if (visitorHint) body.visitor_hint = visitorHint;
   // When the caller already generated an id (so the reply can carry it
   // immediately), insert with that id instead of letting the DB generate one.
   if (id) body.id = id;
-  const r = await supabaseRequest('/rest/v1/visitor_conversations', {
+  let r = await supabaseRequest('/rest/v1/visitor_conversations', {
     method: 'POST',
     body,
   });
+  if (!r.ok && visitorHint) { // عمود التلميح قد لا يوجد في مسار REST القديم
+    const { visitor_hint, ...bodyNoHint } = body;
+    r = await supabaseRequest('/rest/v1/visitor_conversations', { method: 'POST', body: bodyNoHint });
+  }
   if (r.ok) {
     const rows = r.json;
     return { id: (rows && rows[0] && rows[0].id) || id || null, saved: true };
@@ -991,11 +1031,19 @@ async function ensureConversation(rawVisitorName, id) {
   if (id) {
     const g = await supabaseRequest(`/rest/v1/visitor_conversations?id=eq.${id}&select=id`, { method: 'GET' });
     if (g.ok && g.json && g.json.length) {
-      if (visitorName) {
-        await supabaseRequest(`/rest/v1/visitor_conversations?id=eq.${id}`, {
+      if (visitorName || visitorHint) {
+        const patch = {};
+        if (visitorName) patch.visitor_name = visitorName;
+        if (visitorHint) patch.visitor_hint = visitorHint;
+        const pr = await supabaseRequest(`/rest/v1/visitor_conversations?id=eq.${id}`, {
           method: 'PATCH',
-          body: { visitor_name: visitorName },
+          body: patch,
         });
+        if (!pr.ok && visitorHint && visitorName) {
+          await supabaseRequest(`/rest/v1/visitor_conversations?id=eq.${id}`, {
+            method: 'PATCH', body: { visitor_name: visitorName },
+          });
+        }
       }
       return { id, saved: true };
     }
@@ -1987,7 +2035,7 @@ app.post('/api/chat', async (req, res) => {
       // نحفظ السؤال أولاً إن أمكن، ثم نؤكد التوصيل
       let cid = (req.body && req.body.conversationId) || null;
       if (!cid && process.env.SUPABASE_URL && supabaseWriteKey()) {
-        const created = await ensureConversation(req.body && req.body.visitorName);
+        const created = await ensureConversation(req.body && req.body.visitorName, null, visitorHintFromReq(req));
         cid = created.id;
       }
       const savedFwd = await saveForwardedQuestion(pending, cid, req.body && req.body.visitorName);
@@ -2116,7 +2164,8 @@ async function listRecentConversations(limitRaw) {
   const limit = Math.min(parseInt(limitRaw || '20', 10) || 20, 50);
   if (process.env.DATABASE_URL) {
     try {
-      const convs = await getPgPool().query('SELECT id, visitor_name, created_at FROM public.visitor_conversations ORDER BY created_at DESC LIMIT $1', [limit]);
+      await ensureLiveTables();
+      const convs = await getPgPool().query('SELECT id, visitor_name, visitor_hint, created_at FROM public.visitor_conversations ORDER BY created_at DESC LIMIT $1', [limit]);
       const rows = convs.rows;
       if (!rows.length) return { ok: true, conversations: [] };
       const ids = rows.map((r) => r.id);
@@ -2132,9 +2181,14 @@ async function listRecentConversations(limitRaw) {
   const key = supabaseWriteKey();
   if (!url || !key) return { ok: true, conversations: [], reason: 'supabase_not_configured' };
   try {
-    const convs = await fetch(`${url}/rest/v1/visitor_conversations?order=created_at.desc&limit=${limit}&select=id,visitor_name,created_at`, {
+    let convs = await fetch(`${url}/rest/v1/visitor_conversations?order=created_at.desc&limit=${limit}&select=id,visitor_name,visitor_hint,created_at`, {
       headers: supabaseHeaders(key),
     });
+    if (!convs.ok) {
+      convs = await fetch(`${url}/rest/v1/visitor_conversations?order=created_at.desc&limit=${limit}&select=id,visitor_name,created_at`, {
+        headers: supabaseHeaders(key),
+      });
+    }
     if (!convs.ok) return { ok: false, status: 502, error: `Supabase ${convs.status}` };
     const rows = await convs.json();
     if (!rows.length) return { ok: true, conversations: [] };
@@ -2230,10 +2284,17 @@ function ensureLiveTables() {
       await pool.query(`CREATE TABLE IF NOT EXISTS public.visitor_presence (
         conversation_id uuid PRIMARY KEY,
         visitor_name text,
+        visitor_hint text,
         mode text NOT NULL DEFAULT 'text',
         last_seen timestamptz NOT NULL DEFAULT now(),
         created_at timestamptz NOT NULL DEFAULT now()
       )`);
+      await pool.query(`ALTER TABLE public.visitor_presence
+        ADD COLUMN IF NOT EXISTS visitor_hint text`);
+      try {
+        await pool.query(`ALTER TABLE public.visitor_conversations
+          ADD COLUMN IF NOT EXISTS visitor_hint text`);
+      } catch (e) { /* جدول المحادثات قد لا يوجد بعد في تثبيت جديد */ }
       await pool.query(`CREATE TABLE IF NOT EXISTS public.owner_voice_messages (
         id uuid PRIMARY KEY,
         conversation_id uuid NOT NULL,
@@ -2358,17 +2419,18 @@ async function touchTakeover(conversationId) {
   } catch (e) { /* activity refresh is best-effort */ }
 }
 
-async function recordPresence(conversationId, visitorName, mode) {
+async function recordPresence(conversationId, visitorName, mode, visitorHint) {
   if (!process.env.DATABASE_URL) return { ok: true, saved: false, reason: 'database_not_configured' };
   try {
     await ensureLiveTables();
     await getPgPool().query(
-      `INSERT INTO public.visitor_presence (conversation_id, visitor_name, mode, last_seen)
-       VALUES ($1, $2, $3, now())
+      `INSERT INTO public.visitor_presence (conversation_id, visitor_name, visitor_hint, mode, last_seen)
+       VALUES ($1, $2, $3, $4, now())
        ON CONFLICT (conversation_id) DO UPDATE
          SET visitor_name = COALESCE(EXCLUDED.visitor_name, public.visitor_presence.visitor_name),
+             visitor_hint = COALESCE(public.visitor_presence.visitor_hint, EXCLUDED.visitor_hint),
              mode = EXCLUDED.mode, last_seen = now()`,
-      [conversationId, visitorName || null, mode === 'voice' ? 'voice' : 'text']
+      [conversationId, visitorName || null, visitorHint || null, mode === 'voice' ? 'voice' : 'text']
     );
     return { ok: true, saved: true };
   } catch (e) {
@@ -2391,7 +2453,7 @@ async function listLiveVisitors() {
       [TAKEOVER_IDLE_MS]
     );
     const r = await getPgPool().query(
-      `SELECT p.conversation_id, p.visitor_name, p.mode, p.last_seen,
+      `SELECT p.conversation_id, p.visitor_name, p.visitor_hint, p.mode, p.last_seen, p.created_at,
               (t.conversation_id IS NOT NULL) AS takeover,
               (SELECT count(*)::int FROM public.visitor_messages m WHERE m.conversation_id = p.conversation_id) AS message_count,
               (SELECT m.content FROM public.visitor_messages m WHERE m.conversation_id = p.conversation_id ORDER BY m.created_at DESC LIMIT 1) AS last_message
@@ -2635,11 +2697,20 @@ app.post('/api/presence', async (req, res) => {
   const conversationId = String(body.conversationId || '');
   if (!UUID_RE.test(conversationId)) return res.status(400).json({ ok: false, error: 'invalid_conversation' });
   if (liveRateLimited('presence:' + clientIp(req), 60)) return res.status(429).json({ ok: false, error: 'rate_limited' });
+  const hint = visitorHintFromReq(req);
   const result = await recordPresence(
     conversationId,
     body.visitorName ? String(body.visitorName).slice(0, 80) : null,
-    body.mode
+    body.mode,
+    hint
   );
+  // املأ تلميح المحادثة أيضاً إن أُنشئت قبل وصوله، دون إبطاء النبضة.
+  if (hint && process.env.DATABASE_URL) {
+    ensureLiveTables().then(() => getPgPool().query(
+      'UPDATE public.visitor_conversations SET visitor_hint = COALESCE(visitor_hint, $2) WHERE id = $1',
+      [conversationId, hint]
+    )).catch(() => {});
+  }
   res.json(result);
 });
 
@@ -3012,13 +3083,13 @@ app.post('/api/visits', async (req, res) => {
   }
   let conversationId = body.conversationId || null;
   if (!conversationId) {
-    const created = await ensureConversation(body.visitorName);
+    const created = await ensureConversation(body.visitorName, null, visitorHintFromReq(req));
     conversationId = created.id;
     if (!created.id) return res.json({ ok: true, saved: false, reason: created.reason, conversationId: null });
   } else {
     // Client-generated id (the chat answers before saving now): make sure
     // the conversation row exists before attaching messages to it.
-    const created = await ensureConversation(body.visitorName, conversationId);
+    const created = await ensureConversation(body.visitorName, conversationId, visitorHintFromReq(req));
     if (!created.id) return res.json({ ok: true, saved: false, reason: created.reason, conversationId });
   }
   const saved = await saveMessages(conversationId, body.messages);

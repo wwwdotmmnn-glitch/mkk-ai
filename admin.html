@@ -299,8 +299,13 @@
             '<div class="conv-meta">' + esc(fmtDate(c.created_at)) + ' — ' + (c.messages || []).length + ' رسالة</div>' +
           '</div><div>' +
             '<button class="ghost small" data-toggle="' + esc(c.id) + '">عرض الرسائل</button> ' +
+            '<button class="ghost small" data-more="' + esc(c.id) + '">معرفة المزيد عن الدردشة</button> ' +
             '<span data-delbox="' + esc(c.id) + '"><button class="ghost small" data-unlock="' + esc(c.id) + '">🔒 حذف</button></span>' +
           '</div></div>' +
+          '<div class="conv-meta hidden" id="more-' + esc(c.id) + '" style="margin-top:6px">' +
+            '📱 ' + esc(c.visitor_hint || 'لا تلميح جهاز لهذه الدردشة (بدأت قبل إضافة التلميح)') +
+            '<br>🕐 وقت الدخول: ' + esc(fmtDate(c.created_at)) +
+          '</div>' +
           '<div class="msgs" id="msgs-' + esc(c.id) + '">' + msgs + '</div>' +
         '</div>';
       }).join('');
@@ -309,6 +314,12 @@
           var el = $('msgs-' + btn.getAttribute('data-toggle'));
           var open = el.classList.toggle('open');
           btn.textContent = open ? 'إخفاء الرسائل' : 'عرض الرسائل';
+        });
+      });
+      Array.prototype.forEach.call(box.querySelectorAll('[data-more]'), function (btn) {
+        btn.addEventListener('click', function () {
+          var el = $('more-' + btn.getAttribute('data-more'));
+          if (el) el.classList.toggle('hidden');
         });
       });
       Array.prototype.forEach.call(box.querySelectorAll('[data-unlock]'), function (btn) {
@@ -760,6 +771,7 @@
           ' <span class="muted">' + (v.mode === 'voice' ? '🎙️ دردشة صوتية' : '💬 دردشة كتابية') + '</span>' +
           (v.takeover ? ' <span>🎙️ أنت تتحكم</span>' : '') + '</div>' +
           '<div class="conv-meta">' + (v.message_count || 0) + ' رسالة — آخر نشاط قبل ' + secs + ' ثانية</div>' +
+          (v.visitor_hint ? '<div class="conv-meta">📱 ' + esc(v.visitor_hint) + (v.created_at ? ' · 🕐 دخل ' + esc(fmtDate(v.created_at)) : '') + '</div>' : '') +
           '<div class="muted" style="margin-top:4px">' + esc(preview) + '</div>' +
         '</div>';
       }).join('');
