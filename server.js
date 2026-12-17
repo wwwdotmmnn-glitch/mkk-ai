@@ -3856,7 +3856,7 @@ function loadHbLibs() {
 
 async function launchHbBrowser(proxyPort) {
   const { puppeteer, chromium } = loadHbLibs();
-  try { chromium.setGraphicsMode = false; } catch (e) { /* اختياري */ }
+  try { chromium.graphicsMode = false; } catch (e) { /* اختياري */ }
   // MKK_CHROME_PATH اختياري للتجربة المحلية فقط؛ على Vercel يُستخدم
   // Chromium المضمّن في @sparticuz/chromium تلقائياً.
   const executablePath = (process.env.MKK_CHROME_PATH || '').trim()
