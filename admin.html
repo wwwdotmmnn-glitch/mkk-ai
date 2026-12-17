@@ -75,6 +75,13 @@
   .task-item { display: flex; align-items: center; gap: 10px; border-top: 1px solid #262c4d; padding: 10px 0; flex-wrap: wrap; }
   .task-item.done .task-title { text-decoration: line-through; color: #9aa3cf; }
   .task-due { color: #ffb020; font-size: 13px; }
+  .owner-live { border: 1px solid #6c4cf1; border-radius: 12px; padding: 12px; background: #11152a; margin-bottom: 12px; }
+  .owner-live img.main { width: 100%; max-height: 52vh; object-fit: contain; background: #050712; border-radius: 10px; display: block; margin-top: 8px; }
+  .owner-live-step { line-height: 1.7; margin-top: 8px; }
+  .owner-live-strip { display: flex; gap: 8px; overflow-x: auto; padding: 10px 2px 2px; }
+  .owner-live-strip button { padding: 0; background: transparent; flex: none; border: 2px solid transparent; border-radius: 10px; }
+  .owner-live-strip button.active { border-color: #6c4cf1; }
+  .owner-live-strip img { width: 92px; height: 64px; object-fit: cover; border-radius: 8px; display: block; }
   .takeover-overlay { position: fixed; inset: 0; background: rgba(5,7,18,.72); display: flex; align-items: center; justify-content: center; padding: 18px; z-index: 50; }
   .takeover-box { background: #171b31; border: 1px solid #6c4cf1; border-radius: 16px; padding: 20px; max-width: 420px; width: 100%; }
 </style>
@@ -102,6 +109,18 @@
       <h2>🤖 الدردشة مع الذكاء الاصطناعي وتنفيذ المهام</h2>
       <p class="muted" style="margin:0 0 12px">صفحة دردشة لك وحدك يا مالك، من لوحتك السرية فقط ولا يراها الزوار، مثل دردشة الزوار لكن كل الميزات مفتوحة فيها. ادردش وأعطِ أوامرك كتابةً من هنا: تصفح وقراءة صفحات وبحث، تحليل ملفات PDF وغيرها، توليد صور، معلومات حية، مراقبة مواقعك وفحصها، مهام وتذكيرات، وتلخيص محادثات الزوار — كلها مجاناً ومفتوحة لك حتى لو أوقفتها عن الزوار. لا دخول حسابات ولا إرسال ولا دفع دون موافقتك الصريحة، ولا تضع كلمة سر أو بطاقة هنا أبداً. هذه المحادثة لا تُحفظ في قاعدة البيانات.</p>
       <div id="ownerMsgs" class="owner-msgs"><p class="muted" style="margin:0">أهلاً يا مالك، اؤمرني: رابط أقرأه، «ابحث عن…»، ملف أحلله، «ارسم…»، «ذكرني…»، أو أي مهمة.</p></div>
+      <!-- رؤية حية للمتصفح الخفي لمالك وحده: لقطات متتابعة أثناء التنفيذ
+           مع وصف الخطوة، في ذاكرة الصفحة فقط ولا تُحفظ ولا تُنزَّل. -->
+      <div id="ownerLive" class="owner-live hidden" aria-live="polite">
+        <div class="row">
+          <strong>👀 رؤية حية — المتصفح الخفي يعمل الآن</strong>
+          <button id="ownerLiveHideBtn" class="ghost small" type="button">إخفاء ومسح اللقطات</button>
+        </div>
+        <p class="muted" id="ownerLiveMeta" style="margin:6px 0 0">لقطات متتابعة أثناء التنفيذ لك وحدك، في ذاكرة الصفحة فقط ولا تُحفظ.</p>
+        <img id="ownerLiveImg" class="main hidden" alt="شاشة المتصفح الخفي الآن">
+        <div id="ownerLiveStep" class="owner-live-step">جارٍ بدء التنفيذ…</div>
+        <div id="ownerLiveStrip" class="owner-live-strip"></div>
+      </div>
       <p class="muted hidden" id="ownerAttachName" style="margin:0 0 8px"></p>
       <textarea id="ownerInput" placeholder="اكتب أمرك أو سؤالك هنا… مثال: اقرأ هذا الرابط ولخصه، أو ذكرني غداً الساعة 9 بفحص الغلاية" style="min-height:64px"></textarea>
       <div class="row">
@@ -1063,6 +1082,112 @@
   var ownerBusy = false;
   var ownerApprovalToken = null; // ذاكرة الصفحة فقط: لا يُحفظ ولا يدخل السجل
   var ownerTakeoverToken = null; // رمز نافذة أخذ التحكم: ذاكرة الصفحة فقط
+  // ---- رؤية حية للمتصفح الخفي: لقطات متتابعة أثناء التنفيذ ----
+  var ownerLive = { id: null, cursor: 0, timer: null, frames: [], selected: -1, polling: false };
+  function ownerIsBrowserCommand(text) {
+    var m = String(text || '').trim();
+    return /(?:متصفح خفي|المتصفح الخفي|hidden browser)/i.test(m)
+      || /^(?:انقر|اضغط|دوس)\s+(?:على\s+)?(?:رقم\s+)?\d{1,2}\s*$/.test(m)
+      || /^(?:عبّي|عبي|املأ|اكتب في|اكتب)\s+(?:رقم\s+)?\d{1,2}\s*(?:بـ|ب|:|=)?\s*.+$/.test(m)
+      || /^(?:وافق|أوافق|اوافق|موافق|نعم وافق|أكد الإرسال|اكد الارسال)/.test(m)
+      || /^(?:لقطة شاشة|صوّر الشاشة|صور الشاشة|screenshot|اقرأ الصفحة|اقرا الصفحة|شو في الصفحة|ماذا في الصفحة)/i.test(m);
+  }
+  function ownerLiveRender() {
+    var frames = ownerLive.frames;
+    if (!frames.length) return;
+    var idx = ownerLive.selected >= 0 && ownerLive.selected < frames.length
+      ? ownerLive.selected : frames.length - 1;
+    var frame = frames[idx];
+    $('ownerLiveStep').textContent = 'الخطوة ' + frame.n + ': ' + frame.step;
+    $('ownerLiveMeta').textContent = 'لقطة ' + (idx + 1) + ' من ' + frames.length
+      + ' — لك وحدك، في ذاكرة الصفحة فقط ولا تُحفظ. اضغط أي لقطة صغيرة لعرضها.';
+    var img = $('ownerLiveImg');
+    // آخر لقطة فيها صورة إن كانت الخطوة الحالية وصفاً فقط.
+    var imageFrame = null;
+    for (var i = idx; i >= 0; i--) { if (frames[i].image) { imageFrame = frames[i]; break; } }
+    if (imageFrame && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(imageFrame.image)) {
+      img.src = imageFrame.image;
+      img.classList.remove('hidden');
+    } else {
+      img.removeAttribute('src');
+      img.classList.add('hidden');
+    }
+    var strip = $('ownerLiveStrip');
+    strip.innerHTML = '';
+    frames.forEach(function (f, i) {
+      if (!f.image || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(f.image)) return;
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.title = f.step;
+      if (i === idx) btn.className = 'active';
+      var thumb = document.createElement('img');
+      thumb.src = f.image;
+      thumb.alt = 'لقطة الخطوة ' + f.n;
+      btn.appendChild(thumb);
+      btn.addEventListener('click', function () { ownerLive.selected = i; ownerLiveRender(); });
+      strip.appendChild(btn);
+    });
+    strip.scrollLeft = strip.scrollWidth;
+  }
+  function ownerLivePoll() {
+    if (!ownerLive.id || ownerLive.polling) return Promise.resolve();
+    ownerLive.polling = true;
+    var id = ownerLive.id;
+    return api('/api/owner-browser-live?liveId=' + encodeURIComponent(id)
+      + '&cursor=' + ownerLive.cursor).then(function (r) {
+      ownerLive.polling = false;
+      if (ownerLive.id !== id || !r.body || !r.body.ok) return;
+      (r.body.frames || []).forEach(function (f) { ownerLive.frames.push(f); });
+      if (typeof r.body.nextCursor === 'number') ownerLive.cursor = r.body.nextCursor;
+      if (ownerLive.frames.length) {
+        ownerLive.selected = ownerLive.frames.length - 1;
+        ownerLiveRender();
+      }
+      if (r.body.done) ownerLiveAck(id);
+    }).catch(function () { ownerLive.polling = false; });
+  }
+  function ownerLiveAck(id) {
+    api('/api/owner-browser-live?ack=1&liveId=' + encodeURIComponent(id)).catch(function () {});
+  }
+  function ownerStartLive() {
+    ownerStopLiveTimer();
+    var id = (window.crypto && crypto.randomUUID)
+      ? crypto.randomUUID().replace(/-/g, '')
+      : String(Date.now()) + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+    ownerLive = { id: id, cursor: 0, timer: null, frames: [], selected: -1, polling: false };
+    $('ownerLiveImg').removeAttribute('src');
+    $('ownerLiveImg').classList.add('hidden');
+    $('ownerLiveStrip').innerHTML = '';
+    $('ownerLiveStep').textContent = 'جارٍ بدء التنفيذ…';
+    $('ownerLiveMeta').textContent = 'لقطات متتابعة أثناء التنفيذ لك وحدك، في ذاكرة الصفحة فقط ولا تُحفظ.';
+    $('ownerLive').classList.remove('hidden');
+    $('ownerLive').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    ownerLive.timer = setInterval(ownerLivePoll, 700);
+    ownerLivePoll();
+    return id;
+  }
+  function ownerStopLiveTimer() {
+    if (ownerLive.timer) clearInterval(ownerLive.timer);
+    ownerLive.timer = null;
+  }
+  function ownerFinishLive() {
+    var id = ownerLive.id;
+    ownerStopLiveTimer();
+    // جلب أخير لأي لقطات وصلت مع نهاية الأمر، ثم مسحها من الخادم.
+    ownerLivePoll().then(function () {
+      if (id) ownerLiveAck(id);
+      if (ownerLive.id === id) ownerLive.id = null;
+    });
+  }
+  $('ownerLiveHideBtn').addEventListener('click', function () {
+    var id = ownerLive.id;
+    ownerStopLiveTimer();
+    if (id) ownerLiveAck(id);
+    ownerLive = { id: null, cursor: 0, timer: null, frames: [], selected: -1, polling: false };
+    $('ownerLiveImg').removeAttribute('src');
+    $('ownerLiveStrip').innerHTML = '';
+    $('ownerLive').classList.add('hidden');
+  });
   function ownerShowTakeover(token, label) {
     ownerTakeoverToken = token || null;
     if (!ownerTakeoverToken) { $('takeoverOverlay').classList.add('hidden'); return; }
@@ -1093,10 +1218,12 @@
     ownerBusy = true;
     $('ownerSendBtn').disabled = true;
     $('ownerStatus').textContent = 'جارٍ المتابعة بعد أخذ تحكمك…';
+    var liveId = ownerStartLive();
     api('/api/owner-browser-takeover', {
       method: 'POST',
-      body: JSON.stringify({ takeoverToken: token, password: secret })
+      body: JSON.stringify({ takeoverToken: token, password: secret, liveId: liveId })
     }).then(function (r) {
+      ownerFinishLive();
       secret = '';
       ownerBusy = false;
       $('ownerSendBtn').disabled = false;
@@ -1110,6 +1237,7 @@
       }
     }).catch(function () {
       secret = '';
+      ownerFinishLive();
       ownerBusy = false;
       $('ownerSendBtn').disabled = false;
       $('ownerStatus').textContent = '';
@@ -1198,8 +1326,11 @@
     var payload = { message: text, history: ownerHistory.slice(-20) };
     if (ownerAttachment) payload.file = ownerAttachment;
     if (ownerApprovalToken) payload.approvalToken = ownerApprovalToken;
+    var liveId = (!ownerAttachment && ownerIsBrowserCommand(text)) ? ownerStartLive() : null;
+    if (liveId) payload.liveId = liveId;
     api('/api/owner-chat', { method: 'POST', body: JSON.stringify(payload) })
       .then(function (r) {
+        if (liveId) ownerFinishLive();
         ownerBusy = false;
         $('ownerSendBtn').disabled = false;
         $('ownerStatus').textContent = '';
@@ -1222,6 +1353,7 @@
         }
       })
       .catch(function () {
+        if (liveId) ownerFinishLive();
         ownerBusy = false;
         $('ownerSendBtn').disabled = false;
         $('ownerStatus').textContent = '';
