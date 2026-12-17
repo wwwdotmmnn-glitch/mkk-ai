@@ -3651,47 +3651,87 @@ function hbDomainBlocked(hostname) {
    ولا عناوين عناصر ولا لقطات) ونتيجة. ذاكرة العملية + جدول قاعدة
    بيانات يُنشأ تلقائياً إن وُجدت، حتى يبقى بعد إعادة التشغيل. */
 const hbAuditMem = [];
+const hbAuditPending = new Set();
+/* رمز خطأ Chromium وحده، بلا رابط ولا قيم: نبحث في الرسالة وسلسلة
+   السبب عن ERR_... بأي صيغة (net:: أو وحده)، وإلا نصنّف الفشل
+   تصنيفاً دقيقاً بدل «error» العامة التي لا تشخّص شيئاً. */
+function hbErrorCode(e) {
+  const parts = [];
+  let cur = e;
+  for (let i = 0; cur && i < 4; i += 1) {
+    parts.push(String((cur && cur.message) || cur || ''));
+    if (cur && cur.code) parts.push(String(cur.code));
+    cur = cur && cur.cause;
+  }
+  const raw = parts.join(' ');
+  const m = raw.match(/ERR_[A-Z][A-Z0-9_]*/);
+  if (m) return m[0].toLowerCase().slice(0, 64);
+  if (/Cannot find module|executable|Failed to launch|ENOENT/i.test(raw)) return 'launch_failed';
+  if (/timeout|timed out/i.test(raw)) return 'navigation_timeout';
+  if (/ENOTFOUND|EAI_AGAIN|getaddrinfo/i.test(raw)) return 'dns_failed';
+  if (/ECONNREFUSED/i.test(raw)) return 'connection_refused';
+  if (/ECONNRESET/i.test(raw)) return 'connection_reset';
+  if (/ETIMEDOUT/i.test(raw)) return 'connection_timed_out';
+  if (/CERT|SSL|TLS/i.test(raw)) return 'cert_error';
+  if (/blockedbyclient|blocked by client/i.test(raw)) return 'blocked_by_client';
+  if (/Target closed|Session closed|Protocol error/i.test(raw)) return 'target_closed';
+  return 'error';
+}
 function hbAudit(sessionId, action, host, result) {
   const row = {
+    uid: randomBytes(8).toString('hex'),
     at: new Date().toISOString(),
     session: sessionId ? sha256Hex(String(sessionId)).slice(0, 8) : null,
     action: String(action || '').slice(0, 24),
     host: host ? String(host).toLowerCase().slice(0, 120) : null,
-    result: String(result || '').slice(0, 32),
+    result: String(result || '').slice(0, 64),
   };
   hbAuditMem.push(row);
   if (hbAuditMem.length > 200) hbAuditMem.splice(0, hbAuditMem.length - 200);
   if (process.env.DATABASE_URL) {
-    (async () => {
+    const write = (async () => {
       try {
         const pool = getPgPool();
         await pool.query(`CREATE TABLE IF NOT EXISTS public.owner_browser_audit (
           id bigserial PRIMARY KEY, at timestamptz NOT NULL DEFAULT now(),
           session_hash text, action text NOT NULL, host text, result text NOT NULL)`);
+        await pool.query('ALTER TABLE public.owner_browser_audit ADD COLUMN IF NOT EXISTS audit_uid text');
         await pool.query(
-          'INSERT INTO public.owner_browser_audit (session_hash, action, host, result) VALUES ($1,$2,$3,$4)',
-          [row.session, row.action, row.host, row.result]);
+          'INSERT INTO public.owner_browser_audit (session_hash, action, host, result, audit_uid) VALUES ($1,$2,$3,$4,$5)',
+          [row.session, row.action, row.host, row.result, row.uid]);
         await pool.query(`DELETE FROM public.owner_browser_audit
           WHERE id NOT IN (SELECT id FROM public.owner_browser_audit ORDER BY id DESC LIMIT 500)`);
       } catch (e) { /* التدقيق لا يعطّل الأمر، والذاكرة تحتفظ بالنسخة */ }
     })();
+    hbAuditPending.add(write);
+    write.finally(() => hbAuditPending.delete(write));
   }
   return row;
 }
 async function hbAuditList() {
+  // انتظر حفظ أحدث الأسطر أولاً حتى لا يقرأ السجل نسخة قبل خطأ للتوّ،
+  // ثم ادمج قاعدة البيانات والذاكرة (بمعرّف فريد) حتى لا يختفي سطر
+  // جديد لم يصل القاعدة بعد أو فشل حفظه.
+  if (hbAuditPending.size) await Promise.allSettled([...hbAuditPending]);
+  const byUid = new Map();
+  for (const row of hbAuditMem) byUid.set(row.uid, row);
   if (process.env.DATABASE_URL) {
     try {
       const r = await getPgPool().query(
-        'SELECT at, session_hash, action, host, result FROM public.owner_browser_audit ORDER BY id DESC LIMIT 20');
-      if (r.rows.length) {
-        return r.rows.map((x) => ({
+        'SELECT at, session_hash, action, host, result, audit_uid FROM public.owner_browser_audit ORDER BY id DESC LIMIT 20');
+      for (const x of r.rows) {
+        const row = {
+          uid: x.audit_uid || null,
           at: new Date(x.at).toISOString(), session: x.session_hash,
           action: x.action, host: x.host, result: x.result,
-        }));
+        };
+        if (!row.uid || !byUid.has(row.uid)) byUid.set(row.uid || ('db-' + row.at + row.action + row.result), row);
       }
-    } catch (e) { /* ارجع للذاكرة */ }
+    } catch (e) { /* الذاكرة وحدها تكفي */ }
   }
-  return hbAuditMem.slice(-20).reverse();
+  return [...byUid.values()]
+    .sort((a, b) => String(b.at).localeCompare(String(a.at)))
+    .slice(0, 20);
 }
 
 /* robots.txt: احترام منع الأتمتة قبل الفتح. جلب مثبت على IP مفحوص
@@ -4385,8 +4425,9 @@ async function hiddenBrowserTakeover(password, takeoverToken, ctx) {
             : '\n\nأغلقت الجلسة بعدها يا مالك لأن الصفحة الناتجة ليست رابطاً عاماً مسموحاً أستطيع متابعته.'),
       };
     } catch (e) {
-      hbAudit(sessionId, 'takeover', hostOf(ownerBrowser.url), 'error');
-      return { reply: 'تعذّرت متابعة الدخول بعد أخذ تحكمك الآن يا مالك، ولم تُحفظ كلمة سرك. جرّب مجدداً بعد قليل.' };
+      const code = hbErrorCode(e);
+      hbAudit(sessionId, 'takeover', hostOf(ownerBrowser.url), code);
+      return { reply: 'تعذّرت متابعة الدخول بعد أخذ تحكمك الآن يا مالك، ولم تُحفظ كلمة سرك. جرّب مجدداً بعد قليل.\nرمز الخطأ: ' + code };
     } finally {
       hbBusy = false;
     }
@@ -4433,7 +4474,7 @@ async function hiddenBrowserCommand(message, ctx) {
     const rows = await hbAuditList();
     return {
       reply: rows.length
-        ? 'سجل تدقيق المتصفح الخفي يا مالك (أمر ومضيف ونتيجة فقط، بلا قيم ولا لقطات):\n'
+        ? 'سجل تدقيق المتصفح الخفي يا مالك (أمر ومضيف ورمز نتيجة فقط، بلا قيم ولا لقطات):\n'
           + rows.map((r) => `• ${fmtBrussels(r.at)} — ${r.action} — ${r.host || '—'} — ${r.result}`).join('\n')
         : 'لا سجل تدقيق للمتصفح الخفي بعد يا مالك.',
     };
@@ -4453,9 +4494,13 @@ async function hiddenBrowserCommand(message, ctx) {
     return { reply: 'وصلت إلى حد أوامر المتصفح الخفي يا مالك (5 في الدقيقة و30 في الساعة) حمايةً لحصتك المجانية. انتظر قليلاً ثم جرّب مجدداً.' };
   }
   hbBusy = true;
+  let auditAction = 'command';
+  let auditHost = hostOf(ownerBrowser.url);
   try {
     if (wantsOpen) {
+      auditAction = 'open';
       const urls = extractBrowseUrls(m);
+      if (urls.length) auditHost = hostOf(urls[0]);
       if (!urls.length) {
         return { reply: 'أعطني رابط الصفحة يا مالك، مثل: «افتح بالمتصفح الخفي https://example.com».' };
       }
@@ -4495,6 +4540,7 @@ async function hiddenBrowserCommand(message, ctx) {
       return { reply: 'لا صفحة مفتوحة بالمتصفح الخفي الآن يا مالك (انتهت الجلسة القصيرة أو تغيّرت جلسة اللوحة). قل «افتح بالمتصفح الخفي» مع الرابط أولاً.' };
     }
     if (approve) {
+      auditAction = 'approve';
       ownerBrowser.takeover = null; // أي أمر آخر يبطل نافذة أخذ التحكم
       const pending = ownerBrowser.pending;
       const token = String((ctx && ctx.approvalToken) || '');
@@ -4531,6 +4577,7 @@ async function hiddenBrowserCommand(message, ctx) {
       };
     }
     if (shot || read) {
+      auditAction = shot ? 'screenshot' : 'read';
       ownerBrowser.pending = null;
       ownerBrowser.takeover = null; // أي أمر آخر يبطل الموافقة المعلقة
       const result = await hbRun(ownerBrowser.url, ownerBrowser.actions, null, { screenshot: shot, cookies: ownerBrowser.cookies });
@@ -4549,6 +4596,7 @@ async function hiddenBrowserCommand(message, ctx) {
       };
     }
     if (fillM || clickM) {
+      auditAction = fillM ? 'fill' : 'click';
       if (ownerBrowser.actions.length >= HB_MAX_ACTIONS) {
         return { reply: `وصلت جلستك إلى حد ${HB_MAX_ACTIONS} خطوة يا مالك، فلا أضيف خطوات جديدة حتى لا تطول إعادة التنفيذ كل مرة. افتح الصفحة من جديد بـ«افتح بالمتصفح الخفي» مع الرابط وابدأ جلسة جديدة.` };
       }
@@ -4620,26 +4668,28 @@ async function hiddenBrowserCommand(message, ctx) {
     }
   } catch (e) {
     const raw = String((e && e.message) || e);
-    // رمز خطأ Chromium وحده في التدقيق (بلا رابط ولا قيم) حتى يُعرف
-    // السبب الحقيقي بدل «error» العامة.
-    const code = (raw.match(/net::(ERR_[A-Z_]+)/) || [])[1] || 'error';
-    hbAudit(sessionId, 'command', hostOf(ownerBrowser.url), code.toLowerCase().slice(0, 32));
+    // رمز خطأ Chromium وحده في التدقيق والرد (بلا رابط ولا قيم) حتى
+    // يُعرف السبب الحقيقي بدل «error» العامة، وبالمضيف الذي حاولناه
+    // فعلاً (جلسة الفتح تُمسح قبل المحاولة فلا مضيف فيها).
+    const code = hbErrorCode(e);
+    hbAudit(sessionId, auditAction, auditHost || hostOf(ownerBrowser.url), code);
+    const codeLine = `\nرمز الخطأ: ${code}`;
     if (/Cannot find module|executable|Failed to launch|ENOENT/i.test(raw)) {
-      return { reply: 'تعذّر تشغيل المتصفح الخفي داخل الموقع الآن يا مالك، فهو غير متاح في هذه النسخة. باقي الموقع يعمل عادياً، وهذا خطأ تقني في حزمة المتصفح يحتاج إصلاحاً في الكود.' };
+      return { reply: 'تعذّر تشغيل المتصفح الخفي داخل الموقع الآن يا مالك، فهو غير متاح في هذه النسخة. باقي الموقع يعمل عادياً، وهذا خطأ تقني في حزمة المتصفح يحتاج إصلاحاً في الكود.' + codeLine };
     }
     if (/timeout|Timeout/i.test(raw)) {
-      return { reply: 'تأخرت الصفحة كثيراً ولم تفتح بالمتصفح الخفي يا مالك. جرّب مجدداً بعد قليل أو أعطني رابطاً أخف.' };
+      return { reply: 'تأخرت الصفحة كثيراً ولم تفتح بالمتصفح الخفي يا مالك. جرّب مجدداً بعد قليل أو أعطني رابطاً أخف.' + codeLine };
     }
     if (/ERR_(TUNNEL_CONNECTION_FAILED|PROXY_CONNECTION_FAILED|CONNECTION_REFUSED|CONNECTION_RESET|CONNECTION_CLOSED|CONNECTION_TIMED_OUT|NAME_NOT_RESOLVED|ADDRESS_UNREACHABLE|NETWORK_CHANGED|INTERNET_DISCONNECTED)/.test(raw)) {
-      return { reply: 'تعذّر الاتصال بالموقع من خادم المتصفح الخفي الآن يا مالك، وهذا فشل اتصال عندنا لا حظر من الموقع بالضرورة. أعد المحاولة بعد قليل، واكتب «سجل المتصفح» لترى رمز الخطأ الدقيق.' };
+      return { reply: 'تعذّر الاتصال بالموقع من خادم المتصفح الخفي الآن يا مالك، وهذا فشل اتصال عندنا لا حظر من الموقع بالضرورة. أعد المحاولة بعد قليل، واكتب «سجل المتصفح» لترى رمز الخطأ الدقيق.' + codeLine };
     }
     if (/ERR_BLOCKED_BY_CLIENT/.test(raw)) {
-      return { reply: 'حماية المتصفح الخفي نفسها أوقفت هذا الطلب يا مالك (عنوان أو طلب فرعي غير مسموح)، فلم يصل إلى الموقع أصلاً. جرّب رابط الصفحة الرئيسي مباشرة.' };
+      return { reply: 'حماية المتصفح الخفي نفسها أوقفت هذا الطلب يا مالك (عنوان أو طلب فرعي غير مسموح)، فلم يصل إلى الموقع أصلاً. جرّب رابط الصفحة الرئيسي مباشرة.' + codeLine };
     }
     if (/ERR_CERT_|ERR_SSL_/.test(raw)) {
-      return { reply: 'شهادة أمان هذا الموقع لم تُقبل في المتصفح الخفي يا مالك، فتوقفت حمايةً لك. افتحه بنفسك في متصفحك إن وثقت به.' };
+      return { reply: 'شهادة أمان هذا الموقع لم تُقبل في المتصفح الخفي يا مالك، فتوقفت حمايةً لك. افتحه بنفسك في متصفحك إن وثقت به.' + codeLine };
     }
-    return { reply: 'تعذّر فتح الصفحة بالمتصفح الخفي الآن يا مالك لسبب تقني غير مؤكد، ولا أجزم أن الموقع حجبنا. اكتب «سجل المتصفح» لترى رمز الخطأ الدقيق، أو أعد المحاولة بعد قليل.' };
+    return { reply: 'تعذّر فتح الصفحة بالمتصفح الخفي الآن يا مالك لسبب تقني غير مؤكد، ولا أجزم أن الموقع حجبنا. اكتب «سجل المتصفح» لترى رمز الخطأ الدقيق، أو أعد المحاولة بعد قليل.' + codeLine };
   } finally {
     hbBusy = false;
   }
@@ -5463,6 +5513,6 @@ module.exports.browseTool = { isPrivateIp, validateBrowseUrl, extractPageText, e
 module.exports.hiddenBrowser = {
   hiddenBrowserCommand, hiddenBrowserTakeover, hbIssueTakeover, ownerBrowser, hbQuickBlocked, _hbRun: hbRun,
   hbCleanText, hbCleanUrl, hbDomainBlocked, hbRobotsDisallows, hbPageBlocked,
-  hbRateLimited, hbAudit, hbAuditList, hbClearSession, hbStartPinnedProxy,
+  hbRateLimited, hbAudit, hbAuditList, hbErrorCode, hbClearSession, hbStartPinnedProxy,
   _hbHits: hbHits,
 };
