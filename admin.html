@@ -1117,6 +1117,10 @@
   function ownerIsBrowserCommand(text) {
     var m = String(text || '').trim();
     return /(?:متصفح خفي|المتصفح الخفي|hidden browser)/i.test(m)
+      || (/(?:^|\s)(?:ادخل|إدخل|دخّل|دخل|افتح|روح\s+(?:على|إلى|الى)|اذهب\s+(?:إلى|الى|على)|open|bezoek|ga\s+naar)(?:\s|$|[:：])/i.test(m)
+        && /(?:https?:\/\/|www\.|[a-z0-9-]+\.(?:com|app|net|org|be|io|dev|eu|nl|fr|de|info|site|online)(?:\/|\s|$)|هذا الموقع|هالموقع|الموقع هذا|هذه الصفحة|هذا الرابط)/i.test(m))
+      || /^(?:أغلق|اغلق|سكر|سكّر)\s+(?:المتصفح|المتصفح الخفي)/.test(m)
+      || /(?:سجل المتصفح|امسح سجل المتصفح)/.test(m)
       || /^(?:انقر|اضغط|دوس)\s+(?:على\s+)?(?:رقم\s+)?\d{1,2}\s*$/.test(m)
       || /^(?:عبّي|عبي|املأ|اكتب في|اكتب)\s+(?:رقم\s+)?\d{1,2}\s*(?:بـ|ب|:|=)?\s*.+$/.test(m)
       || /^(?:وافق|أوافق|اوافق|موافق|نعم وافق|أكد الإرسال|اكد الارسال)/.test(m)
@@ -1170,13 +1174,13 @@
     return api('/api/owner-browser-live?liveId=' + encodeURIComponent(id)
       + '&cursor=' + ownerLive.cursor).then(function (r) {
       ownerLive.polling = false;
-      if (ownerLive.id !== id || !r.body || !r.body.ok) return;
+      if (ownerLive.id !== id || ownerLive.doneId === id || !r.body || !r.body.ok) return;
       (r.body.frames || []).forEach(function (f) { ownerLive.frames.push(f); });
       // أحدث الشاشات فقط في الذاكرة: لا شريط لقطات ولا تراكم صور.
       if (ownerLive.frames.length > 6) ownerLive.frames = ownerLive.frames.slice(-6);
       if (typeof r.body.nextCursor === 'number') ownerLive.cursor = r.body.nextCursor;
       if (ownerLive.frames.length) ownerLiveRender();
-      if (r.body.done) ownerLiveAck(id);
+      if (r.body.done) ownerLiveAck(id); // يمسح الخادم فقط، الصورة تبقى
     }).catch(function () { ownerLive.polling = false; });
   }
   function ownerLiveAck(id) {
@@ -1217,13 +1221,37 @@
     if (marker) { marker.classList.add('hidden'); marker.classList.remove('pending'); }
     Array.prototype.forEach.call(document.querySelectorAll('.owner-tap-ripple'), function (el) { el.remove(); });
   }
-  function ownerFinishLive() {
-    var id = ownerLive.id;
+  // اللقطة الأخيرة تصل داخل رد الأمر نفسه: تُعرض هنا وتبقى ظاهرة
+  // بعد الاكتمال، والإقرار (ack) يمسح نسخة الخادم فقط ولا يمسح
+  // الصورة من شاشة مالك. ذاكرة الصفحة فقط، بلا حفظ دائم.
+  function ownerShowFinalImage(image, step) {
+    if (!image || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(image)) return false;
+    var img = $('ownerLiveImg');
+    ownerLive.frames = [{ step: step || 'اكتمل الأمر', image: image }];
+    if (img.getAttribute('src') !== image) img.src = image;
+    ownerLive.shownImage = image;
+    img.classList.remove('hidden');
+    $('ownerLive').classList.remove('hidden');
+    ownerLiveToast(step || 'اكتمل الأمر');
+    ownerLiveLayout();
+    return true;
+  }
+  function ownerFinishLive(id, body, step) {
+    id = id || ownerLive.id;
     ownerStopLiveTimer();
-    // جلب أخير لأي لقطات وصلت مع نهاية الأمر، ثم مسحها من الخادم.
-    ownerLivePoll().then(function () {
+    if (body && body.hasFinalImage && ownerShowFinalImage(body.image, step || 'اكتمل الأمر')) {
+      ownerLive.doneId = id;
+      if (id) ownerLiveAck(id); // مسح خادم فقط: الصورة تبقى على الشاشة
+      if (ownerLive.id === id) ownerLive.id = null;
+      return Promise.resolve(true);
+    }
+    if (step) ownerLiveToast(step);
+    // بلا لقطة أخيرة في الرد: جلب أخير من الاستطلاع، ثم إقرار،
+    // وأي صورة وصلت تبقى ظاهرة ولا تُمسح.
+    return ownerLivePoll().then(function () {
       if (id) ownerLiveAck(id);
       if (ownerLive.id === id) ownerLive.id = null;
+      return false;
     });
   }
   $('ownerLiveHideBtn').addEventListener('click', function () {
@@ -1278,7 +1306,7 @@
       : { kind: 'batch', actions: batch, liveId: liveId };
     var onlyScroll = batch.every(function (a) { return a.kind === 'scroll'; });
     api('/api/owner-browser-control', { method: 'POST', body: JSON.stringify(payload) }).then(function (r) {
-      ownerFinishLive();
+      ownerFinishLive(liveId, r.body, onlyScroll ? 'تم التمرير' : 'اكتمل الأمر');
       ownerControlSending = false;
       ownerBusy = false;
       $('ownerSendBtn').disabled = false;
@@ -1294,8 +1322,7 @@
           ownerControlQueue = [];
           ownerAddMsg('assistant', r.body.reply, r.body.image, r.body.imageSensitive);
         } else if (onlyScroll) {
-          // تمرير صرف: الشاشة الحية تكفي، بلا رسالة طويلة كل مرة.
-          ownerLiveToast('تم التمرير');
+          // تمرير صرف: الشاشة الحية باللقطة الأخيرة تكفي، بلا رسالة طويلة.
         } else {
           ownerAddMsg('assistant', r.body.reply, r.body.image, r.body.imageSensitive);
         }
@@ -1307,7 +1334,7 @@
       ownerControlStatusText();
       ownerControlPump();
     }).catch(function () {
-      ownerFinishLive();
+      ownerFinishLive(liveId, null, 'تعذّر الاتصال');
       ownerControlSending = false;
       ownerBusy = false;
       $('ownerSendBtn').disabled = false;
@@ -1501,18 +1528,18 @@
     ownerBusy = true;
     $('ownerSendBtn').disabled = true;
     $('ownerStatus').textContent = 'جارٍ المتابعة بعد أخذ تحكمك…';
-    var liveId = ownerStartLive();
+    var liveId = ownerStartLive(ownerLive.frames.length > 0);
     api('/api/owner-browser-takeover', {
       method: 'POST',
       body: JSON.stringify({ takeoverToken: token, password: secret, liveId: liveId })
     }).then(function (r) {
-      ownerFinishLive();
+      ownerFinishLive(liveId, r.body, 'اكتمل الأمر');
       secret = '';
       ownerBusy = false;
       $('ownerSendBtn').disabled = false;
       $('ownerStatus').textContent = '';
       if (r.body && r.body.ok) {
-        ownerAddMsg('assistant', r.body.reply);
+        ownerAddMsg('assistant', r.body.reply, r.body.image, r.body.imageSensitive);
         ownerHistory.push({ role: 'assistant', content: '[أخذ تحكم مالك عند كلمة السر — لا يُحفظ في السجل]' });
         if (r.body.takeoverToken) ownerShowTakeover(r.body.takeoverToken, r.body.takeoverLabel);
       } else {
@@ -1520,7 +1547,7 @@
       }
     }).catch(function () {
       secret = '';
-      ownerFinishLive();
+      ownerFinishLive(liveId, null, 'تعذّر الاتصال');
       ownerBusy = false;
       $('ownerSendBtn').disabled = false;
       $('ownerStatus').textContent = '';
@@ -1609,15 +1636,20 @@
     var payload = { message: text, history: ownerHistory.slice(-20) };
     if (ownerAttachment) payload.file = ownerAttachment;
     if (ownerApprovalToken) payload.approvalToken = ownerApprovalToken;
-    var liveId = (!ownerAttachment && ownerIsBrowserCommand(text)) ? ownerStartLive() : null;
+    var liveId = (!ownerAttachment && ownerIsBrowserCommand(text))
+      ? ownerStartLive(ownerLive.frames.length > 0) : null;
+    if (liveId) ownerLiveToast('جارٍ التنفيذ…');
     if (liveId) payload.liveId = liveId;
     api('/api/owner-chat', { method: 'POST', body: JSON.stringify(payload) })
       .then(function (r) {
-        if (liveId) ownerFinishLive();
+        if (liveId || (r.body && r.body.tool === 'hidden-browser')) {
+          ownerFinishLive(liveId, r.body,
+            r.body && r.body.hasFinalImage ? 'اكتمل الأمر'
+              : String((r.body && (r.body.reply || r.body.error)) || 'توقف الأمر').split('\n')[0]);
+        }
         ownerBusy = false;
         $('ownerSendBtn').disabled = false;
         $('ownerStatus').textContent = '';
-        ownerLiveToast('اكتمل الأمر');
         if (r.body && r.body.ok) {
           if (r.body.clearBrowserMemory) ownerClearBrowserUi();
           ownerApprovalToken = r.body.approvalToken || null;
@@ -1638,7 +1670,7 @@
         }
       })
       .catch(function () {
-        if (liveId) ownerFinishLive();
+        if (liveId) ownerFinishLive(liveId, null, 'تعذّر الاتصال');
         ownerBusy = false;
         $('ownerSendBtn').disabled = false;
         $('ownerStatus').textContent = '';
