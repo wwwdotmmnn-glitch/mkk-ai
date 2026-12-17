@@ -3890,19 +3890,25 @@ function hbQuickBlocked(rawUrl) {
 }
 
 let hbLibs = null;
-function loadHbLibs() {
+async function loadHbLibs() {
   // تحميل كسول عند أول أمر متصفح فقط، حتى لا يتأثر باقي الموقع
-  // إن غابت الحزمة أو تعذّر تحميلها.
+  // إن غابت الحزمة أو تعذّر تحميلها. الحزمتان ESM، وrequire لهما
+  // يرمي ERR_REQUIRE_ESM على Node في Vercel، فالاستيراد ديناميكي.
   if (!hbLibs) {
-    const puppeteer = require('puppeteer-core');
-    const chromiumPkg = require('@sparticuz/chromium');
-    hbLibs = { puppeteer, chromium: chromiumPkg.default || chromiumPkg };
+    const [puppeteerPkg, chromiumPkg] = await Promise.all([
+      import('puppeteer-core'),
+      import('@sparticuz/chromium'),
+    ]);
+    hbLibs = {
+      puppeteer: puppeteerPkg.default || puppeteerPkg,
+      chromium: chromiumPkg.default || chromiumPkg,
+    };
   }
   return hbLibs;
 }
 
 async function launchHbBrowser(proxyPort) {
-  const { puppeteer, chromium } = loadHbLibs();
+  const { puppeteer, chromium } = await loadHbLibs();
   try { chromium.graphicsMode = false; } catch (e) { /* اختياري */ }
   // MKK_CHROME_PATH اختياري للتجربة المحلية فقط؛ على Vercel يُستخدم
   // Chromium المضمّن في @sparticuz/chromium تلقائياً.
