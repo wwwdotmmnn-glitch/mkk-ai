@@ -3557,7 +3557,7 @@ function fmtBrussels(iso) {
 // حذف/نشر/حفظ أو submit حتى يقول مالك «وافق على الإرسال»، ولا Enter
 // يُرسل أبداً (التعبئة بالكتابة دون Enter). لا يظهر للزوار أبداً:
 // يُستدعى فقط من دردشة المالك المسجّلة في لوحته السرية.
-const HB_MAX_ACTIONS = 12; // حد الإجراءات المعادة في الجلسة الواحدة
+const HB_MAX_ACTIONS = 30; // حد الإجراءات المعادة في الجلسة الواحدة
 const HB_NAV_TIMEOUT_MS = 20000;
 const HB_SESSION_TTL_MS = 10 * 60 * 1000; // جلسة متصفح قصيرة: 10 دقائق خمول
 const HB_AUTH_MAX_AGE_MS = 30 * 60 * 1000; // المتصفح يتطلب دخول لوحة حديثاً (≤30 دقيقة)
@@ -3676,6 +3676,9 @@ function hbActionStep(action, phase) {
   if (action.type === 'click') {
     return phase === 'done' ? `نقرت${idx}${label}.` : `أنقر${idx}${label}…`;
   }
+  if (action.type === 'point') return phase === 'done' ? 'نقرت حيث ضغطت على الشاشة يا مالك.' : 'أنقر حيث ضغطت على الشاشة…';
+  if (action.type === 'type') return phase === 'done' ? 'كتبت نصك دون إرسال.' : 'أكتب نصك دون إرسال…';
+  if (action.type === 'scroll') return phase === 'done' ? 'مرّرت الصفحة.' : 'أمرّر الصفحة…';
   return phase === 'done' ? 'اكتملت الخطوة.' : 'جارٍ التنفيذ…';
 }
 
@@ -3731,6 +3734,20 @@ function hbRateLimited(sessionId) {
   hits.push(now);
   hbHits.set(key, hits);
   if (hbHits.size > 50) { for (const k of hbHits.keys()) { if (k !== key) hbHits.delete(k); if (hbHits.size <= 50) break; } }
+  return false;
+}
+
+/* حد التحكم المباشر من هاتف مالك: أسرع من الأوامر الكتابية لكنه
+   محدود، وكل لمسة تشغيلة Chromium كاملة فلا إغراق لحصته المجانية. */
+const hbControlHits = new Map();
+function hbControlRateLimited(sessionId) {
+  const now = Date.now();
+  const key = String(sessionId || 'unknown');
+  const hits = (hbControlHits.get(key) || []).filter((t) => now - t < 60 * 60 * 1000);
+  const lastMinute = hits.filter((t) => now - t < 60 * 1000).length;
+  if (lastMinute >= 20 || hits.length >= 120) { hbControlHits.set(key, hits); return true; }
+  hits.push(now); hbControlHits.set(key, hits);
+  if (hbControlHits.size > 50) { for (const k of hbControlHits.keys()) { if (k !== key) hbControlHits.delete(k); if (hbControlHits.size <= 50) break; } }
   return false;
 }
 
@@ -4137,6 +4154,73 @@ function hbLabelMatches(a, b) {
    كل شيء: تغيّر ترقيم الصفحة لا يجب أن يحوّل نقرة عادية إلى إرسال. */
 async function hbPerform(page, action) {
   await hbAssignNumbers(page);
+  if (action.type === 'scroll') {
+    const dy = Math.max(-4000, Math.min(4000, Number(action.dy) || 0));
+    await page.evaluate((d) => window.scrollBy(0, d), dy).catch(() => {});
+    await hbSleep(350);
+    return { ok: true, label: 'تمرير' };
+  }
+  if (action.type === 'type') {
+    const focused = await page.evaluate(() => {
+      const el = document.activeElement;
+      if (!el || el === document.body) return null;
+      const type = (el.getAttribute && el.getAttribute('type') || '').toLowerCase();
+      const clean = (t) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+      return {
+        tag: el.tagName.toLowerCase(), type,
+        index: Number(el.getAttribute && el.getAttribute('data-mkk-i')) || 0,
+        label: clean(el.getAttribute && (el.getAttribute('aria-label') || el.placeholder || el.name) || ''),
+        secretField: type === 'password' || /pass(word|wd)?|otp|one[-_ ]?time|totp|2fa|pin|cvc|cvv|card|cc[-_ ]?(number|num|exp|csc)|iban|secret|token/i
+          .test([el.getAttribute && el.getAttribute('autocomplete'), el.name, el.id, el.getAttribute && el.getAttribute('aria-label')].filter(Boolean).join(' ')),
+      };
+    }).catch(() => null);
+    if (!focused || !/^(input|textarea|select)$/.test(focused.tag)) {
+      return { error: 'no_focus', message: 'انقر أولاً على الحقل في الشاشة يا مالك، ثم اكتب نصك واضغط «اكتب في الصفحة».' };
+    }
+    if (focused.type === 'password') return { needsTakeover: true, index: focused.index, label: focused.label || 'كلمة السر' };
+    if (focused.secretField) return { error: 'password_field', message: 'هذا حقل حساس (رمز أو بطاقة) يا مالك، لا أكتب فيه أبداً. تفعله أنت بنفسك.' };
+    const value = String(action.value == null ? '' : action.value).replace(/[\r\n]+/g, ' ').slice(0, 500);
+    if (value) await page.keyboard.type(value); // كتابة فقط، لا Enter أبداً
+    await hbSleep(300);
+    return { ok: true, label: focused.label || 'حقل' };
+  }
+  if (action.type === 'point') {
+    const x = Math.max(0, Math.min(1023, Number(action.x) || 0));
+    const y = Math.max(0, Math.min(699, Number(action.y) || 0));
+    const hit = await page.evaluate((px, py) => {
+      const raw = document.elementFromPoint(px, py);
+      if (!raw) return null;
+      const el = raw.closest('a[href], button, input, textarea, select, [role="button"]') || raw;
+      const clean = (t) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+      const type = (el.getAttribute && el.getAttribute('type') || '').toLowerCase();
+      const inForm = Boolean(el.closest && el.closest('form'));
+      return {
+        tag: el.tagName.toLowerCase(), type, inForm,
+        index: Number(el.getAttribute && el.getAttribute('data-mkk-i')) || 0,
+        label: clean(el.getAttribute && (el.getAttribute('aria-label') || el.innerText || el.value || el.placeholder || el.name) || ''),
+        href: el.tagName === 'A' ? el.href : null,
+        isSubmit: type === 'submit' || type === 'image' || (el.tagName === 'BUTTON' && inForm && (type === '' || type === 'submit')),
+        secretField: type === 'password' || /pass(word|wd)?|otp|one[-_ ]?time|totp|2fa|pin|cvc|cvv|card|cc[-_ ]?(number|num|exp|csc)|iban|secret|token/i
+          .test([el.getAttribute && el.getAttribute('autocomplete'), el.name, el.id, el.getAttribute && el.getAttribute('aria-label')].filter(Boolean).join(' ')),
+      };
+    }, x, y).catch(() => null);
+    if (hit && hit.href && hbQuickBlocked(hit.href)) {
+      return { error: 'blocked_link', message: 'هذا الرابط يقود إلى عنوان داخلي أو محظور (بنك/بريد/حكومي/دفع) يا مالك، فلم أنقره.' };
+    }
+    if (hit && hit.type === 'password') {
+      // نقرة تركيز فقط تفتح أخذ التحكم، ولا كتابة كلمة سر مباشرة أبداً.
+      if (hit.index) return { needsTakeover: true, index: hit.index, label: hit.label || 'كلمة السر' };
+    }
+    const sensitive = Boolean(hit && (hit.isSubmit || HB_SENSITIVE_RE.test(hit.label || '')));
+    if (sensitive && !action.approved) {
+      return { needsApproval: true, index: hit.index || 0, label: hit.label || 'زر الإرسال' };
+    }
+    const navP = page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 10000 }).catch(() => null);
+    await page.mouse.click(x, y);
+    await Promise.race([navP, hbSleep(1800)]);
+    await hbSleep(400);
+    return { ok: true, label: (hit && hit.label) || 'الشاشة' };
+  }
   const index = Number(action.index);
   const target = await hbDescribeTarget(page, index);
   if (!target) {
@@ -4398,14 +4482,14 @@ async function hbRun(baseUrl, actions, newAction, opts) {
         const blocked = await blockedCheck(snap);
         if (blocked) return blocked;
         await liveStep('توقفت عند حقل كلمة السر بانتظار أخذ تحكمك يا مالك:', { image: snap && snap.screenshot });
-        return { needsTakeover: true, label: hbCleanText(r.label, 160), snap, finalUrl: page.url(), beforeUrl, cookies: await page.cookies().catch(() => null) };
+        return { needsTakeover: true, index: Number(r.index) || Number(newAction.index) || 0, label: hbCleanText(r.label, 160), snap, finalUrl: page.url(), beforeUrl, cookies: await page.cookies().catch(() => null) };
       }
       if (r.needsApproval) {
         const snap = await snapOrNull(true); // لقطة التحقق قبل الموافقة، ذاكرة فقط
         const blocked = await blockedCheck(snap);
         if (blocked) return blocked;
         await liveStep('توقفت قبل زر حساس بانتظار موافقتك يا مالك، وهذه الشاشة:', { image: snap && snap.screenshot });
-        return { needsApproval: true, label: hbCleanText(r.label, 160), snap, finalUrl: page.url(), beforeUrl, cookies: await page.cookies().catch(() => null) };
+        return { needsApproval: true, index: Number(r.index) || Number(newAction.index) || 0, label: hbCleanText(r.label, 160), snap, finalUrl: page.url(), beforeUrl, cookies: await page.cookies().catch(() => null) };
       }
       if (!r.ok) {
         await liveStep('توقفت هذه الخطوة، وهذه الشاشة الآن:');
@@ -4722,8 +4806,11 @@ async function hiddenBrowserCommand(message, ctx) {
         return { reply: 'رمز الموافقة غير صالح أو منتهٍ أو لعملية أخرى يا مالك، فلم أنفّذ شيئاً. انقر الزر من جديد إن أردت، ووافق خلال دقيقتين من نفس جلسة اللوحة.' };
       }
       const { index, label } = pending;
+      const approvedAction = pending.action
+        ? { ...pending.action, label, approved: true }
+        : { type: 'click', index, label, approved: true };
       const result = await hbRun(ownerBrowser.url, ownerBrowser.actions,
-        { type: 'click', index, label, approved: true }, { screenshot: false, cookies: ownerBrowser.cookies, live: (ctx && ctx.live) || null });
+        approvedAction, { screenshot: false, cookies: ownerBrowser.cookies, live: (ctx && ctx.live) || null });
       if (!result.ok) {
         hbAudit(sessionId, 'approve', hostOf(ownerBrowser.url), result.error || 'failed');
         if (result.error === 'automation_blocked') hbClearSession();
@@ -4860,6 +4947,134 @@ async function hiddenBrowserCommand(message, ctx) {
   }
   return null;
 }
+
+/* تحكم مالك المباشر في الرؤية الحية من هاتفه: نقر على الشاشة
+   وكتابة وتمرير، لمالك وحده من جلسته السرية. نفس الحماية كلها:
+   زر إرسال/دفع يتوقف لرمز موافقة مرة واحدة، وحقل كلمة سر يفتح
+   نافذة أخذ التحكم ولا تُكتب كلمة سر مباشرة ولا تُحفظ أبداً،
+   ونطاقات البنوك/الدفع/البريد/الحكومي محظورة. الإجراءات في ذاكرة
+   الجلسة القصيرة فقط وتُنسى معها، كسائر المتصفح الخفي. */
+async function hiddenBrowserControl(input, ctx) {
+  const sessionId = ctx && ctx.sessionId ? String(ctx.sessionId) : null;
+  const hostOf = (u) => { try { return new URL(u).hostname; } catch (e) { return null; } };
+  const kind = input && input.kind;
+  let action = null;
+  if (kind === 'point') {
+    const x = Number(input.x); const y = Number(input.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 1023 || y < 0 || y > 699) {
+      return { reply: 'موضع النقرة غير صالح يا مالك. انقر داخل الشاشة الحية نفسها.' };
+    }
+    action = { type: 'point', x: Math.round(x), y: Math.round(y) };
+  } else if (kind === 'type') {
+    const value = String(input.text == null ? '' : input.text).replace(/[\r\n]+/g, ' ').slice(0, 500);
+    if (!value) return { reply: 'اكتب النص أولاً يا مالك، ثم اضغط «اكتب في الصفحة». لا تكتب كلمة سرك هنا أبداً.' };
+    action = { type: 'type', value };
+  } else if (kind === 'scroll') {
+    const dy = Number(input.dy);
+    if (!Number.isFinite(dy) || dy === 0) return { reply: 'تمرير غير صالح يا مالك.' };
+    action = { type: 'scroll', dy: Math.max(-4000, Math.min(4000, Math.round(dy))) };
+  } else {
+    return { reply: 'تحكم غير معروف يا مالك.' };
+  }
+  const killSwitchOff = /^(off|0|false|disabled)$/i.test(String(process.env.MKK_HIDDEN_BROWSER || '').trim())
+    || getSettings().hiddenBrowserEnabled === false;
+  if (killSwitchOff) {
+    hbClearSession();
+    return { reply: 'المتصفح الخفي موقوف بمفتاح الإيقاف يا مالك، فلا يعمل إطلاقاً حتى تعيد تشغيله من إعدادات اللوحة.' };
+  }
+  const authAt = ctx && Number(ctx.authenticatedAt);
+  if (!sessionId || !authAt || Date.now() - authAt > HB_AUTH_MAX_AGE_MS) {
+    hbClearSession();
+    return { reply: 'التحكم المباشر يتطلب دخولاً حديثاً للوحة يا مالك (قبل نصف ساعة كحد أقصى). سجّل الدخول من جديد ثم أعد المحاولة.' };
+  }
+  if (!ownerBrowser.url || Date.now() - ownerBrowser.updatedAt > HB_SESSION_TTL_MS
+    || ownerBrowser.sessionId !== sessionId) {
+    hbClearSession();
+    hbAudit(sessionId, 'control', null, 'no_session');
+    return { reply: 'لا صفحة مفتوحة بالمتصفح الخفي الآن يا مالك. افتحها أولاً بـ«افتح بالمتصفح الخفي» مع الرابط، ثم تحكّم فيها من الشاشة الحية.' };
+  }
+  // دمج التمرير/الكتابة المتتالية حتى لا تطول إعادة التنفيذ بلا فائدة.
+  const last = ownerBrowser.actions[ownerBrowser.actions.length - 1];
+  const merges = Boolean(last && ((action.type === 'scroll' && last.type === 'scroll')
+    || (action.type === 'type' && last.type === 'type' && String(last.value || '').length + action.value.length <= 500)));
+  if (!merges && ownerBrowser.actions.length >= HB_MAX_ACTIONS) {
+    return { reply: `وصلت جلستك إلى حد ${HB_MAX_ACTIONS} خطوة يا مالك. افتح الصفحة من جديد وابدأ جلسة جديدة.` };
+  }
+  if (hbBusy) return { reply: 'المتصفح الخفي مشغول بخطوة سابقة يا مالك، انتظر ثواني ثم أعد اللمسة.' };
+  if (hbControlRateLimited(sessionId)) {
+    hbAudit(sessionId, 'control', hostOf(ownerBrowser.url), 'rate_limited');
+    return { reply: 'لمسات كثيرة في وقت قصير يا مالك، حمايةً لحصتك المجانية. انتظر قليلاً ثم تابع.' };
+  }
+  ownerBrowser.pending = null;
+  ownerBrowser.takeover = null;
+  hbBusy = true;
+  try {
+    const result = await hbRun(ownerBrowser.url, ownerBrowser.actions, action,
+      { screenshot: true, cookies: ownerBrowser.cookies, live: (ctx && ctx.live) || null });
+    if (result.needsTakeover) {
+      if (result.cookies) ownerBrowser.cookies = result.cookies;
+      const idx = Number(result.index) || 0;
+      if (!idx) return { reply: 'توقفت عند حقل كلمة السر يا مالك. قل «عبّي رقم» الخاص به في الدردشة لتفتح نافذة أخذ التحكم، ولا تكتب كلمة سرك في التحكم المباشر أبداً.' };
+      const takeoverToken = hbIssueTakeover(sessionId, idx, result.label);
+      hbAudit(sessionId, 'takeover_issued', hostOf(ownerBrowser.url), 'pending');
+      return {
+        reply: '⏸️ توقفت عند حقل كلمة السر يا مالك، وفتحت لك نافذة أخذ التحكم لتعبّيها بنفسك. كلمة سرك لا تُحفظ ولا تُسجَّل ولا تصل النموذج أبداً.',
+        image: result.snap && result.snap.screenshot || undefined,
+        imageSensitive: Boolean(result.snap && result.snap.screenshot),
+        takeoverToken, takeoverLabel: hbCleanText(result.label || 'كلمة السر', 160),
+      };
+    }
+    if (result.needsApproval) {
+      const approvalToken = randomBytes(32).toString('base64url');
+      ownerBrowser.pending = {
+        index: Number(result.index) || 0,
+        label: result.label,
+        action,
+        sessionId,
+        tokenHash: sha256Hex(approvalToken),
+        opHash: hbOpHash(Number(result.index) || 0, result.label),
+        expiresAt: Date.now() + HB_APPROVAL_TTL_MS,
+      };
+      ownerBrowser.updatedAt = Date.now();
+      hbAudit(sessionId, 'approval_issued', hostOf(ownerBrowser.url), 'pending');
+      return {
+        reply: '⏸️ توقفت قبل النقر يا مالك، لأن هذا الزر قد يرسل أو يدفع أو يحذف. إن كنت متأكداً قل «وافق على الإرسال» في الدردشة خلال دقيقتين فأنقر مرة واحدة.',
+        image: result.snap && result.snap.screenshot || undefined,
+        imageSensitive: Boolean(result.snap && result.snap.screenshot),
+        approvalToken,
+      };
+    }
+    if (!result.ok) {
+      hbAudit(sessionId, 'control', hostOf(ownerBrowser.url), result.error || 'failed');
+      if (result.error === 'automation_blocked') hbClearSession();
+      return { reply: result.message || 'تعذّر التحكم المباشر الآن يا مالك. اقرأ الصفحة من جديد.' };
+    }
+    if (result.cookies) ownerBrowser.cookies = result.cookies;
+    ownerBrowser.updatedAt = Date.now();
+    hbAudit(sessionId, 'control', hostOf(ownerBrowser.url), 'ok');
+    if (merges && action.type === 'scroll') last.dy = Math.max(-8000, Math.min(8000, Number(last.dy || 0) + action.dy));
+    else if (merges && action.type === 'type') last.value = String(last.value || '') + action.value;
+    else ownerBrowser.actions.push({ ...action, label: result.actionLabel || undefined });
+    const kept = await hbRebaseIfNavigated(result, false);
+    if (kept) ownerBrowser.sessionId = sessionId;
+    const intro = action.type === 'point' ? 'نقرت حيث ضغطت يا مالك.'
+      : action.type === 'type' ? 'كتبت نصك في الصفحة يا مالك، ولم أرسل شيئاً.'
+        : 'مرّرت الصفحة يا مالك.';
+    return {
+      reply: formatBrowserSnap(result.snap, intro)
+        + (kept ? '' : '\n\nأغلقت الجلسة بعدها يا مالك لأن الصفحة الناتجة ليست رابطاً عاماً مسموحاً أستطيع متابعته.'),
+      image: result.snap && result.snap.screenshot || undefined,
+      imageSensitive: Boolean(result.snap && result.snap.screenshot),
+    };
+  } catch (e) {
+    const code = hbErrorCode(e);
+    hbAudit(sessionId, 'control', hostOf(ownerBrowser.url), code);
+    return { reply: 'تعذّر التحكم المباشر الآن يا مالك لسبب تقني.\nرمز الخطأ: ' + code };
+  } finally {
+    hbBusy = false;
+  }
+}
+
 // مراقبة مواقع مالك الأربعة فقط: رد HTTPS وزمنه وترويسات الحماية
 // وشهادة الأمان. الفحص الكامل بالمنافذ موجود في قسم فحص الأمان.
 async function monitorOwnSites(sites) {
@@ -5233,6 +5448,32 @@ if (adminEnabled) {
     }
     return res.json({
       ok: true, tool: 'hidden-browser', reply: out.reply,
+      takeoverToken: out.takeoverToken || undefined,
+      takeoverLabel: out.takeoverLabel || undefined,
+    });
+  });
+
+
+  // تحكم مالك المباشر في الرؤية الحية من هاتفه: نقر/كتابة/تمرير،
+  // بجلسة اللوحة السرية فقط، وتوقف الإرسال/الدفع للموافقة كما هو.
+  app.post(base + '/api/owner-browser-control', requireSession, async (req, res) => {
+    if (liveRateLimited('owner-control:' + clientIp(req), 60)) {
+      return res.status(429).json({ ok: false, error: 'طلبات كثيرة في وقت قصير. انتظر قليلاً ثم جرّب مجدداً.' });
+    }
+    const sess = parseSession(req);
+    const live = hbLiveBegin(sess ? sess.sidHash : null,
+      String((req.body && req.body.liveId) || '').slice(0, 80));
+    let out;
+    try {
+      out = await hiddenBrowserControl(req.body || {},
+        { sessionId: sess ? sess.sidHash : null, authenticatedAt: sess ? sess.iat : 0, live });
+    } finally {
+      hbLiveFinish(live, 'اكتمل التحكم المباشر. اللقطات الحية في ذاكرة الصفحة فقط وتُمسح من الخادم بعد استلامها.');
+    }
+    return res.json({
+      ok: true, tool: 'hidden-browser', reply: out.reply,
+      image: out.image, imageSensitive: out.imageSensitive || undefined,
+      approvalToken: out.approvalToken || undefined,
       takeoverToken: out.takeoverToken || undefined,
       takeoverLabel: out.takeoverLabel || undefined,
     });
@@ -5713,7 +5954,7 @@ module.exports = app;
 module.exports.browseTool = { isPrivateIp, validateBrowseUrl, extractPageText, extractBrowseUrls, browseSearchQuery, fetchBrowsePage, fetchBrowseOnce, browseSearch };
 // للاختبار المحلي فقط (لا مسار HTTP): أوامر المتصفح الخفي وتشغيلته الداخلية.
 module.exports.hiddenBrowser = {
-  hiddenBrowserCommand, hiddenBrowserTakeover, hbIssueTakeover, ownerBrowser, hbQuickBlocked, _hbRun: hbRun,
+  hiddenBrowserCommand, hiddenBrowserTakeover, hiddenBrowserControl, hbControlRateLimited, hbIssueTakeover, ownerBrowser, hbQuickBlocked, _hbRun: hbRun,
   hbCleanText, hbCleanUrl, hbDomainBlocked, hbRobotsDisallows, hbPageBlocked,
   hbRateLimited, hbAudit, hbAuditList, hbAuditClear, hbForgetBrowserMemory, hbErrorCode, hbClearSession, hbStartPinnedProxy,
   hbLiveBegin, hbLivePush, hbLiveCapture, hbLiveFinish, hbLiveRead, hbLiveAck, hbActionStep,

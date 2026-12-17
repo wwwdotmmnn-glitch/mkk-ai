@@ -82,6 +82,15 @@
   .owner-live-strip button { padding: 0; background: transparent; flex: none; border: 2px solid transparent; border-radius: 10px; }
   .owner-live-strip button.active { border-color: #6c4cf1; }
   .owner-live-strip img { width: 92px; height: 64px; object-fit: cover; border-radius: 8px; display: block; }
+  .owner-live img.main { cursor: pointer; touch-action: manipulation; }
+  .owner-control { margin-top: 10px; border-top: 1px solid #262c4d; padding-top: 10px; }
+  .owner-control .row { gap: 8px; flex-wrap: wrap; }
+  .owner-control input { flex: 1; min-width: 160px; }
+  .owner-live:fullscreen, .owner-live.full { position: fixed; inset: 0; z-index: 60; margin: 0; border: 0; border-radius: 0; display: flex; flex-direction: column; height: 100dvh; overflow-y: auto; }
+  .owner-live:fullscreen img.main, .owner-live.full img.main { flex: 1; min-height: 0; max-height: none; width: 100%; }
+  .owner-cmdbar { margin-top: 10px; border-top: 1px solid #6c4cf1; padding-top: 10px; }
+  .owner-cmdbar .row { gap: 8px; }
+  .owner-cmdbar input { flex: 1; min-width: 160px; }
   .takeover-overlay { position: fixed; inset: 0; background: rgba(5,7,18,.72); display: flex; align-items: center; justify-content: center; padding: 18px; z-index: 50; }
   .takeover-box { background: #171b31; border: 1px solid #6c4cf1; border-radius: 16px; padding: 20px; max-width: 420px; width: 100%; }
 </style>
@@ -114,12 +123,35 @@
       <div id="ownerLive" class="owner-live hidden" aria-live="polite">
         <div class="row">
           <strong>👀 رؤية حية — المتصفح الخفي يعمل الآن</strong>
-          <button id="ownerLiveHideBtn" class="ghost small" type="button">إخفاء ومسح اللقطات</button>
+          <span>
+            <button id="ownerLiveFullBtn" class="ghost small" type="button">⛶ ملء الشاشة</button>
+            <button id="ownerLiveHideBtn" class="ghost small" type="button">إخفاء ومسح اللقطات</button>
+          </span>
         </div>
         <p class="muted" id="ownerLiveMeta" style="margin:6px 0 0">لقطات متتابعة أثناء التنفيذ لك وحدك، في ذاكرة الصفحة فقط ولا تُحفظ.</p>
         <img id="ownerLiveImg" class="main hidden" alt="شاشة المتصفح الخفي الآن">
         <div id="ownerLiveStep" class="owner-live-step">جارٍ بدء التنفيذ…</div>
         <div id="ownerLiveStrip" class="owner-live-strip"></div>
+        <!-- تحكم مباشر لمالك وحده: انقر على الشاشة، اكتب، مرّر.
+             زر إرسال/دفع يتوقف لموافقتك، وكلمة السر بنافذة أخذ التحكم فقط. -->
+        <div class="owner-control">
+          <p class="muted" style="margin:0 0 8px">🎮 تحكّمك المباشر يا مالك: انقر على الشاشة أعلاه فينقر المتصفح حيث ضغطت، أو اكتب نصاً بعد نقر الحقل، أو مرّر الصفحة. لا تكتب كلمة سرك هنا أبداً؛ زر إرسال أو دفع يتوقف لموافقتك في الدردشة.</p>
+          <div class="row">
+            <input id="ownerControlText" placeholder="نص تكتبه في الحقل المنقور…" autocomplete="off">
+            <button id="ownerControlTypeBtn" class="ghost small" type="button">⌨️ اكتب في الصفحة</button>
+            <button id="ownerControlUpBtn" class="ghost small" type="button">⬆️ تمرير لأعلى</button>
+            <button id="ownerControlDownBtn" class="ghost small" type="button">⬇️ تمرير لأسفل</button>
+          </div>
+          <p class="muted" id="ownerControlStatus" style="margin:8px 0 0"></p>
+        </div>
+        <!-- سطر أوامر أسفل الشاشة أثناء التحكم وملء الشاشة -->
+        <div class="owner-cmdbar">
+          <div class="row">
+            <input id="ownerCmdInput" placeholder="سطر الأوامر: افتح بالمتصفح الخفي… / انقر رقم… / وافق على الإرسال" autocomplete="off">
+            <button id="ownerCmdSendBtn" class="primary" style="width:auto" type="button">تنفيذ الأمر</button>
+          </div>
+          <p class="muted" id="ownerCmdStatus" style="margin:8px 0 0"></p>
+        </div>
       </div>
       <p class="muted hidden" id="ownerAttachName" style="margin:0 0 8px"></p>
       <textarea id="ownerInput" placeholder="اكتب أمرك أو سؤالك هنا… مثال: اقرأ هذا الرابط ولخصه، أو ذكرني غداً الساعة 9 بفحص الغلاية" style="min-height:64px"></textarea>
@@ -1181,6 +1213,7 @@
     });
   }
   $('ownerLiveHideBtn').addEventListener('click', function () {
+    ownerExitFull();
     var id = ownerLive.id;
     ownerStopLiveTimer();
     if (id) ownerLiveAck(id);
@@ -1188,6 +1221,103 @@
     $('ownerLiveImg').removeAttribute('src');
     $('ownerLiveStrip').innerHTML = '';
     $('ownerLive').classList.add('hidden');
+  });
+
+  function ownerControl(payload) {
+    if (ownerBusy) { $('ownerControlStatus').textContent = 'المتصفح مشغول بخطوة سابقة يا مالك، انتظر ثواني.'; return; }
+    ownerBusy = true;
+    $('ownerSendBtn').disabled = true;
+    $('ownerControlStatus').textContent = 'جارٍ تنفيذ لمستك في المتصفح الخفي…';
+    var liveId = ownerStartLive();
+    payload.liveId = liveId;
+    api('/api/owner-browser-control', { method: 'POST', body: JSON.stringify(payload) }).then(function (r) {
+      ownerFinishLive();
+      ownerBusy = false;
+      $('ownerSendBtn').disabled = false;
+      $('ownerControlStatus').textContent = '';
+      if (r.body && r.body.ok) {
+        if (r.body.approvalToken) ownerApprovalToken = r.body.approvalToken;
+        ownerAddMsg('assistant', r.body.reply, r.body.image, r.body.imageSensitive);
+        if (r.body.takeoverToken) ownerShowTakeover(r.body.takeoverToken, r.body.takeoverLabel);
+      } else {
+        ownerAddMsg('assistant', (r.body && r.body.error) || 'تعذّر التحكم المباشر الآن. جرّب مجدداً.');
+      }
+    }).catch(function () {
+      ownerFinishLive();
+      ownerBusy = false;
+      $('ownerSendBtn').disabled = false;
+      $('ownerControlStatus').textContent = '';
+      ownerAddMsg('assistant', 'تعذّر الاتصال بالخادم أثناء التحكم المباشر. جرّب مجدداً.');
+    });
+  }
+  $('ownerLiveImg').addEventListener('click', function (e) {
+    var img = $('ownerLiveImg');
+    if (!img.naturalWidth || !img.naturalHeight) return;
+    // النقر على أحدث شاشة فقط، لا لقطة قديمة من الشريط.
+    if (ownerLive.frames.length && ownerLive.selected >= 0
+      && ownerLive.selected !== ownerLive.frames.length - 1) {
+      ownerLive.selected = ownerLive.frames.length - 1;
+      ownerLiveRender();
+      $('ownerControlStatus').textContent = 'هذه أحدث شاشة يا مالك، انقر عليها الآن.';
+      return;
+    }
+    var rect = img.getBoundingClientRect();
+    var scale = Math.min(rect.width / img.naturalWidth, rect.height / img.naturalHeight);
+    var w = img.naturalWidth * scale; var h = img.naturalHeight * scale;
+    var ox = rect.left + (rect.width - w) / 2; var oy = rect.top + (rect.height - h) / 2;
+    var rx = (e.clientX - ox) / w; var ry = (e.clientY - oy) / h;
+    if (rx < 0 || rx > 1 || ry < 0 || ry > 1) return;
+    // إحداثيات شاشة المتصفح الخفي الداخلية 1024×700.
+    ownerControl({ kind: 'point', x: Math.round(rx * 1023), y: Math.round(ry * 699) });
+  });
+  $('ownerControlTypeBtn').addEventListener('click', function () {
+    var text = $('ownerControlText').value;
+    if (!text.trim()) { $('ownerControlStatus').textContent = 'اكتب النص أولاً يا مالك.'; return; }
+    $('ownerControlText').value = '';
+    ownerControl({ kind: 'type', text: text });
+  });
+  $('ownerControlText').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); $('ownerControlTypeBtn').click(); }
+  });
+  $('ownerControlUpBtn').addEventListener('click', function () { ownerControl({ kind: 'scroll', dy: -600 }); });
+  $('ownerControlDownBtn').addEventListener('click', function () { ownerControl({ kind: 'scroll', dy: 600 }); });
+
+  function ownerExitFull() {
+    $('ownerLive').classList.remove('full');
+    if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(function () {});
+    $('ownerLiveFullBtn').textContent = '⛶ ملء الشاشة';
+  }
+  $('ownerLiveFullBtn').addEventListener('click', function () {
+    var box = $('ownerLive');
+    if (document.fullscreenElement || box.classList.contains('full')) { ownerExitFull(); return; }
+    box.classList.remove('hidden');
+    if (box.requestFullscreen) {
+      box.requestFullscreen().then(function () {
+        $('ownerLiveFullBtn').textContent = '⛶ خروج من ملء الشاشة';
+      }).catch(function () {
+        box.classList.add('full');
+        $('ownerLiveFullBtn').textContent = '⛶ خروج من ملء الشاشة';
+      });
+    } else {
+      box.classList.add('full');
+      $('ownerLiveFullBtn').textContent = '⛶ خروج من ملء الشاشة';
+    }
+  });
+  document.addEventListener('fullscreenchange', function () {
+    if (!document.fullscreenElement) $('ownerLiveFullBtn').textContent = '⛶ ملء الشاشة';
+  });
+  function ownerCmdSend() {
+    var text = $('ownerCmdInput').value.trim();
+    if (!text) { $('ownerCmdStatus').textContent = 'اكتب أمرك أولاً يا مالك.'; return; }
+    if (ownerBusy) { $('ownerCmdStatus').textContent = 'المتصفح مشغول بخطوة سابقة يا مالك، انتظر ثواني.'; return; }
+    $('ownerCmdInput').value = '';
+    $('ownerInput').value = text;
+    $('ownerCmdStatus').textContent = 'جارٍ تنفيذ أمرك… تابع الشاشة الحية أعلاه.';
+    ownerSend();
+  }
+  $('ownerCmdSendBtn').addEventListener('click', ownerCmdSend);
+  $('ownerCmdInput').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); ownerCmdSend(); }
   });
   function ownerClearBrowserUi() {
     var id = ownerLive.id;
@@ -1204,6 +1334,7 @@
     $('ownerMsgs').innerHTML = '<p class="muted" style="margin:0">نسيت سجل المتصفح الخفي ونتائج بحثه يا مالك. اؤمرني من جديد.</p>';
   }
   function ownerShowTakeover(token, label) {
+    ownerExitFull(); // حتى تظهر نافذة كلمة السر فوق كل شيء
     ownerTakeoverToken = token || null;
     if (!ownerTakeoverToken) { $('takeoverOverlay').classList.add('hidden'); return; }
     $('takeoverLabel').textContent = label || 'كلمة السر';
@@ -1349,6 +1480,7 @@
         ownerBusy = false;
         $('ownerSendBtn').disabled = false;
         $('ownerStatus').textContent = '';
+        $('ownerCmdStatus').textContent = 'اكتمل الأمر يا مالك. تابع الشاشة الحية أو اكتب أمراً جديداً.';
         if (r.body && r.body.ok) {
           if (r.body.clearBrowserMemory) ownerClearBrowserUi();
           ownerApprovalToken = r.body.approvalToken || null;
