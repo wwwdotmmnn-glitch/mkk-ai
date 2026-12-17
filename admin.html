@@ -69,6 +69,12 @@
   .acc-body-pad { padding: 4px 16px 16px; border-top: 1px solid #262c4d; }
   .save-bar { position: sticky; bottom: 0; background: #171b31; padding: 12px 0 4px; margin-top: 6px; border-top: 1px solid #262c4d; }
   .unsaved { color: #ffb020; font-size: 14px; font-weight: 600; }
+  .owner-msgs { height: 55vh; min-height: 340px; overflow-y: auto; border: 1px solid #262c4d; border-radius: 12px; padding: 12px; background: #11152a; margin-bottom: 12px; }
+  .owner-msgs img { max-width: 100%; border-radius: 10px; display: block; margin-top: 8px; }
+  .chip { background: #232946; color: #eef0ff; padding: 7px 12px; font-size: 13px; border-radius: 999px; }
+  .task-item { display: flex; align-items: center; gap: 10px; border-top: 1px solid #262c4d; padding: 10px 0; flex-wrap: wrap; }
+  .task-item.done .task-title { text-decoration: line-through; color: #9aa3cf; }
+  .task-due { color: #ffb020; font-size: 13px; }
 </style>
 </head>
 <body>
@@ -90,6 +96,22 @@
 
   <!-- Dashboard -->
   <div id="dashView" class="hidden">
+    <section class="card">
+      <h2>🤖 الدردشة مع الذكاء الاصطناعي وتنفيذ المهام</h2>
+      <p class="muted" style="margin:0 0 12px">صفحة دردشة لك وحدك يا مالك، من لوحتك السرية فقط ولا يراها الزوار، مثل دردشة الزوار لكن كل الميزات مفتوحة فيها. ادردش وأعطِ أوامرك كتابةً من هنا: تصفح وقراءة صفحات وبحث، تحليل ملفات PDF وغيرها، توليد صور، معلومات حية، مراقبة مواقعك وفحصها، مهام وتذكيرات، وتلخيص محادثات الزوار — كلها مجاناً ومفتوحة لك حتى لو أوقفتها عن الزوار. لا دخول حسابات ولا إرسال ولا دفع دون موافقتك الصريحة، ولا تضع كلمة سر أو بطاقة هنا أبداً. هذه المحادثة لا تُحفظ في قاعدة البيانات.</p>
+      <div id="ownerMsgs" class="owner-msgs"><p class="muted" style="margin:0">أهلاً يا مالك، اؤمرني: رابط أقرأه، «ابحث عن…»، ملف أحلله، «ارسم…»، «ذكرني…»، أو أي مهمة.</p></div>
+      <p class="muted hidden" id="ownerAttachName" style="margin:0 0 8px"></p>
+      <textarea id="ownerInput" placeholder="اكتب أمرك أو سؤالك هنا… مثال: اقرأ هذا الرابط ولخصه، أو ذكرني غداً الساعة 9 بفحص الغلاية" style="min-height:64px"></textarea>
+      <div class="row">
+        <span>
+          <button id="ownerAttachBtn" class="ghost small" type="button">📎 إرفاق ملف</button>
+          <input id="ownerFile" type="file" class="hidden" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.rtf,.txt,.md,.csv,.json,.html,.xml,image/*,audio/*,video/*">
+        </span>
+        <button id="ownerSendBtn" class="primary" style="width:auto" type="button">إرسال الأمر</button>
+      </div>
+      <p class="muted" id="ownerStatus"></p>
+    </section>
+
     <section class="card">
       <div class="row">
         <h2 style="margin:0">🔴 مباشر الآن</h2>
@@ -345,7 +367,7 @@
     });
   }
 
-  function loadAll() { loadLive(); loadSettings(); loadQuestions(); loadConversations(); }
+  function loadAll() { loadOwnerTasks(); loadLive(); loadSettings(); loadQuestions(); loadConversations(); }
 
   // ---------------- الإعدادات ----------------
   var ownerVoiceMaxSeconds = 60;
@@ -1015,6 +1037,136 @@
       $('sendStatus').textContent = 'تعذّر الإرسال. تحقق من الاتصال وجرّب مجدداً.';
     });
   });
+
+  // ---- الدردشة مع الذكاء الاصطناعي وتنفيذ المهام (لمالك وحده) ----
+  var ownerHistory = [];
+  var ownerAttachment = null;
+  var ownerBusy = false;
+  function ownerAddMsg(role, text, image) {
+    var box = $('ownerMsgs');
+    var hint = box.querySelector('p.muted');
+    if (hint && !ownerHistory.length) hint.remove();
+    var div = document.createElement('div');
+    div.className = 'msg ' + (role === 'user' ? 'user' : 'assistant');
+    div.innerHTML = '<span class="who">' + (role === 'user' ? 'أنت يا مالك' : 'mkk Ai') + '</span>' + esc(text || '');
+    if (image && /^data:image\//.test(image)) {
+      var img = document.createElement('img');
+      img.src = image;
+      img.alt = 'صورة مولّدة';
+      div.appendChild(img);
+      var dl = document.createElement('a');
+      dl.href = image;
+      dl.download = 'mkk-image.jpg';
+      dl.textContent = 'تنزيل الصورة';
+      dl.style.color = '#9aa3cf';
+      div.appendChild(dl);
+    }
+    box.appendChild(div);
+    box.scrollTop = box.scrollHeight;
+    return div;
+  }
+  function ownerFileToAttachment(file) {
+    return new Promise(function (resolve, reject) {
+      if (/^image\//.test(file.type)) {
+        var url = URL.createObjectURL(file);
+        var img = new Image();
+        img.onload = function () {
+          var scale = Math.min(1, 1024 / Math.max(img.width, img.height));
+          var canvas = document.createElement('canvas');
+          canvas.width = Math.round(img.width * scale);
+          canvas.height = Math.round(img.height * scale);
+          canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+          URL.revokeObjectURL(url);
+          var dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+          resolve({ name: file.name.replace(/\.[^.]+$/, '') + '.jpg', mimeType: 'image/jpeg', data: dataUrl.split(',')[1] });
+        };
+        img.onerror = reject;
+        img.src = url;
+        return;
+      }
+      if (file.size > 3 * 1024 * 1024) { reject(new Error('too_large')); return; }
+      var reader = new FileReader();
+      reader.onload = function () {
+        resolve({ name: file.name, mimeType: file.type || 'application/octet-stream', data: String(reader.result).split(',')[1] });
+      };
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+  }
+  $('ownerAttachBtn').addEventListener('click', function () { $('ownerFile').click(); });
+  $('ownerFile').addEventListener('change', function () {
+    var file = $('ownerFile').files && $('ownerFile').files[0];
+    if (!file) return;
+    $('ownerStatus').textContent = 'جارٍ تجهيز الملف…';
+    ownerFileToAttachment(file).then(function (att) {
+      ownerAttachment = att;
+      $('ownerAttachName').textContent = '📎 ' + att.name + ' — سيُحلَّل مع أمرك ولن يُحفظ.';
+      $('ownerAttachName').classList.remove('hidden');
+      $('ownerStatus').textContent = '';
+    }).catch(function (e) {
+      ownerAttachment = null;
+      $('ownerStatus').textContent = e && e.message === 'too_large'
+        ? 'الملف كبير جداً. اختر ملفاً حتى 3 ميغابايت.'
+        : 'تعذّر قراءة الملف. جرّب ملفاً آخر.';
+    });
+    $('ownerFile').value = '';
+  });
+  function ownerSend() {
+    if (ownerBusy) return;
+    var text = $('ownerInput').value.trim();
+    if (!text && !ownerAttachment) { $('ownerStatus').textContent = 'اكتب أمرك أولاً أو أرفق ملفاً.'; return; }
+    ownerBusy = true;
+    $('ownerSendBtn').disabled = true;
+    $('ownerStatus').textContent = 'جارٍ التنفيذ… قد يستغرق التصفح أو توليد الصورة قليلاً.';
+    ownerAddMsg('user', (text || 'حلّل هذا الملف') + (ownerAttachment ? '\n📎 ' + ownerAttachment.name : ''));
+    var payload = { message: text, history: ownerHistory.slice(-20) };
+    if (ownerAttachment) payload.file = ownerAttachment;
+    api('/api/owner-chat', { method: 'POST', body: JSON.stringify(payload) })
+      .then(function (r) {
+        ownerBusy = false;
+        $('ownerSendBtn').disabled = false;
+        $('ownerStatus').textContent = '';
+        if (r.body && r.body.ok) {
+          ownerAddMsg('assistant', r.body.reply, r.body.image);
+          ownerHistory.push({ role: 'user', content: text || 'حلّل هذا الملف' });
+          ownerHistory.push({ role: 'assistant', content: String(r.body.reply || '').slice(0, 2000) });
+          $('ownerInput').value = '';
+          ownerAttachment = null;
+          $('ownerAttachName').classList.add('hidden');
+          loadOwnerTasks();
+        } else {
+          ownerAddMsg('assistant', (r.body && r.body.error) || 'تعذّر التنفيذ الآن. جرّب مجدداً.');
+        }
+      })
+      .catch(function () {
+        ownerBusy = false;
+        $('ownerSendBtn').disabled = false;
+        $('ownerStatus').textContent = '';
+        ownerAddMsg('assistant', 'تعذّر الاتصال بالخادم. تحقق من الإنترنت وجرّب مجدداً.');
+      });
+  }
+  $('ownerSendBtn').addEventListener('click', ownerSend);
+  $('ownerInput').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ownerSend(); }
+  });
+  var ownerDueNotified = {};
+  // تنبيه المهام الحالّة داخل الدردشة نفسها عند فتح اللوحة، بلا أزرار.
+  function loadOwnerTasks() {
+    api('/api/owner-tasks').then(function (r) {
+      if (!r.body || !r.body.ok) return;
+      var due = (r.body.tasks || []).filter(function (t) {
+        return !t.done && t.due_at && new Date(t.due_at).getTime() <= Date.now() && !ownerDueNotified[t.id];
+      });
+      due.forEach(function (t) { ownerDueNotified[t.id] = true; });
+      if (due.length) {
+        ownerAddMsg('assistant', '🔔 يا مالك، حان وقت:\n' + due.map(function (t) { return '• ' + t.title; }).join('\n')
+          + '\nقل «أنجزت مهمة …» بعد إتمامها، أو «مهامي» لعرض الكل.');
+      }
+    }).catch(function () { /* التنبيه اختياري */ });
+  }
+  setInterval(function () {
+    if (!$('dashView').classList.contains('hidden')) loadOwnerTasks();
+  }, 60000);
 
   $('loginBtn').addEventListener('click', function () {
     $('loginError').textContent = '';
