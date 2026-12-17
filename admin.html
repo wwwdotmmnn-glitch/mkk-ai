@@ -126,6 +126,7 @@
       <div class="row">
         <span>
           <button id="ownerAttachBtn" class="ghost small" type="button">📎 إرفاق ملف</button>
+          <button id="ownerClearBrowserBtn" class="ghost small" type="button">🧹 مسح سجل المتصفح الآن</button>
           <input id="ownerFile" type="file" class="hidden" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.rtf,.txt,.md,.csv,.json,.html,.xml,image/*,audio/*,video/*">
         </span>
         <button id="ownerSendBtn" class="primary" style="width:auto" type="button">إرسال الأمر</button>
@@ -1188,6 +1189,20 @@
     $('ownerLiveStrip').innerHTML = '';
     $('ownerLive').classList.add('hidden');
   });
+  function ownerClearBrowserUi() {
+    var id = ownerLive.id;
+    ownerStopLiveTimer();
+    if (id) ownerLiveAck(id);
+    ownerLive = { id: null, cursor: 0, timer: null, frames: [], selected: -1, polling: false };
+    ownerHistory = [];
+    ownerApprovalToken = null;
+    ownerHideTakeover();
+    $('ownerLiveImg').removeAttribute('src');
+    $('ownerLiveImg').classList.add('hidden');
+    $('ownerLiveStrip').innerHTML = '';
+    $('ownerLive').classList.add('hidden');
+    $('ownerMsgs').innerHTML = '<p class="muted" style="margin:0">نسيت سجل المتصفح الخفي ونتائج بحثه يا مالك. اؤمرني من جديد.</p>';
+  }
   function ownerShowTakeover(token, label) {
     ownerTakeoverToken = token || null;
     if (!ownerTakeoverToken) { $('takeoverOverlay').classList.add('hidden'); return; }
@@ -1335,6 +1350,7 @@
         $('ownerSendBtn').disabled = false;
         $('ownerStatus').textContent = '';
         if (r.body && r.body.ok) {
+          if (r.body.clearBrowserMemory) ownerClearBrowserUi();
           ownerApprovalToken = r.body.approvalToken || null;
           if (r.body.takeoverToken) ownerShowTakeover(r.body.takeoverToken, r.body.takeoverLabel);
           ownerAddMsg('assistant', r.body.reply, r.body.image, r.body.imageSensitive);
@@ -1360,6 +1376,11 @@
         ownerAddMsg('assistant', 'تعذّر الاتصال بالخادم. تحقق من الإنترنت وجرّب مجدداً.');
       });
   }
+  $('ownerClearBrowserBtn').addEventListener('click', function () {
+    if (ownerBusy) return;
+    $('ownerInput').value = 'امسح سجل المتصفح الآن';
+    ownerSend();
+  });
   $('ownerSendBtn').addEventListener('click', ownerSend);
   $('ownerInput').addEventListener('keydown', function (e) {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ownerSend(); }

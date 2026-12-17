@@ -3679,7 +3679,9 @@ function hbActionStep(action, phase) {
   return phase === 'done' ? 'اكتملت الخطوة.' : 'جارٍ التنفيذ…';
 }
 
-function hbClearSession() {
+function hbClearSession(sessionId) {
+  const sid = sessionId || ownerBrowser.sessionId;
+  if (sid) hbForgetBrowserMemory(sid);
   ownerBrowser.url = null;
   ownerBrowser.actions = [];
   ownerBrowser.pending = null;
@@ -3756,11 +3758,40 @@ function hbDomainBlocked(hostname) {
   return HB_BLOCKED_HOST_RE.test(host);
 }
 
-/* سجل تدقيق بلا أي حساس: وقت ونوع أمر ومضيف فقط (لا مسار ولا قيم
-   ولا عناوين عناصر ولا لقطات) ونتيجة. ذاكرة العملية + جدول قاعدة
-   بيانات يُنشأ تلقائياً إن وُجدت، حتى يبقى بعد إعادة التشغيل. */
-const hbAuditMem = [];
-const hbAuditPending = new Set();
+/* سجل المتصفح الخفي بطلب مالك الصريح: ذاكرة جلسة اللوحة الحالية
+   فقط، بلا قاعدة بيانات إطلاقاً وبلا نتائج بحث/صفحات محفوظة.
+   كل جلسة معزولة عن غيرها، وتنتهي بعد 10 دقائق خمول، وتُنسى فوراً
+   عند إغلاق المتصفح أو الخروج أو تدوير الدخول أو أمر/زر المسح.
+   الصفوف نفسها حدّها وقت ونوع أمر ومضيف ورمز نتيجة فقط. */
+const hbAuditBySession = new Map(); // sessionId -> { rows, expiresAt }
+function hbAuditCleanup() {
+  const now = Date.now();
+  for (const [sid, bucket] of hbAuditBySession) {
+    if (!bucket || bucket.expiresAt <= now) hbAuditBySession.delete(sid);
+  }
+  while (hbAuditBySession.size > 8) hbAuditBySession.delete(hbAuditBySession.keys().next().value);
+}
+function hbAuditClear(sessionId) {
+  if (sessionId) hbAuditBySession.delete(String(sessionId));
+}
+function hbForgetBrowserMemory(sessionId) {
+  if (!sessionId) return;
+  const sid = String(sessionId);
+  hbAuditClear(sid);
+  for (const key of [...hbLiveRuns.keys()]) {
+    if (key.startsWith(sid + ':')) hbLiveRuns.delete(key);
+  }
+  // robots.txt كان ذاكرة عملية عامة؛ لا يبقى بعد انتهاء الجلسة.
+  hbRobotsCache.clear();
+}
+/* الجدول القديم وحده يُحذف مرة عند بدء النسخة حتى لا تبقى سجلات
+   سابقة محفوظة؛ لا يُنشأ ولا يُكتب ولا يُقرأ أي سجل بعد ذلك. */
+let hbLegacyAuditPurgeStarted = false;
+function hbPurgeLegacyAuditTable() {
+  if (hbLegacyAuditPurgeStarted || !process.env.DATABASE_URL) return;
+  hbLegacyAuditPurgeStarted = true;
+  getPgPool().query('DROP TABLE IF EXISTS public.owner_browser_audit').catch(() => {});
+}
 /* رمز خطأ Chromium وحده، بلا رابط ولا قيم: نبحث في الرسالة وسلسلة
    السبب عن ERR_... بأي صيغة (net:: أو وحده)، وإلا نصنّف الفشل
    تصنيفاً دقيقاً بدل «error» العامة التي لا تشخّص شيئاً. */
@@ -3787,60 +3818,29 @@ function hbErrorCode(e) {
   return 'error';
 }
 function hbAudit(sessionId, action, host, result) {
+  if (!sessionId) return null;
+  hbAuditCleanup();
+  const sid = String(sessionId);
   const row = {
-    uid: randomBytes(8).toString('hex'),
     at: new Date().toISOString(),
-    session: sessionId ? sha256Hex(String(sessionId)).slice(0, 8) : null,
     action: String(action || '').slice(0, 24),
     host: host ? String(host).toLowerCase().slice(0, 120) : null,
     result: String(result || '').slice(0, 64),
   };
-  hbAuditMem.push(row);
-  if (hbAuditMem.length > 200) hbAuditMem.splice(0, hbAuditMem.length - 200);
-  if (process.env.DATABASE_URL) {
-    const write = (async () => {
-      try {
-        const pool = getPgPool();
-        await pool.query(`CREATE TABLE IF NOT EXISTS public.owner_browser_audit (
-          id bigserial PRIMARY KEY, at timestamptz NOT NULL DEFAULT now(),
-          session_hash text, action text NOT NULL, host text, result text NOT NULL)`);
-        await pool.query('ALTER TABLE public.owner_browser_audit ADD COLUMN IF NOT EXISTS audit_uid text');
-        await pool.query(
-          'INSERT INTO public.owner_browser_audit (session_hash, action, host, result, audit_uid) VALUES ($1,$2,$3,$4,$5)',
-          [row.session, row.action, row.host, row.result, row.uid]);
-        await pool.query(`DELETE FROM public.owner_browser_audit
-          WHERE id NOT IN (SELECT id FROM public.owner_browser_audit ORDER BY id DESC LIMIT 500)`);
-      } catch (e) { /* التدقيق لا يعطّل الأمر، والذاكرة تحتفظ بالنسخة */ }
-    })();
-    hbAuditPending.add(write);
-    write.finally(() => hbAuditPending.delete(write));
-  }
+  let bucket = hbAuditBySession.get(sid);
+  if (!bucket) { bucket = { rows: [], expiresAt: 0 }; hbAuditBySession.set(sid, bucket); }
+  bucket.rows.push(row);
+  if (bucket.rows.length > 50) bucket.rows.splice(0, bucket.rows.length - 50);
+  bucket.expiresAt = Date.now() + HB_SESSION_TTL_MS;
+  hbAuditCleanup();
   return row;
 }
-async function hbAuditList() {
-  // انتظر حفظ أحدث الأسطر أولاً حتى لا يقرأ السجل نسخة قبل خطأ للتوّ،
-  // ثم ادمج قاعدة البيانات والذاكرة (بمعرّف فريد) حتى لا يختفي سطر
-  // جديد لم يصل القاعدة بعد أو فشل حفظه.
-  if (hbAuditPending.size) await Promise.allSettled([...hbAuditPending]);
-  const byUid = new Map();
-  for (const row of hbAuditMem) byUid.set(row.uid, row);
-  if (process.env.DATABASE_URL) {
-    try {
-      const r = await getPgPool().query(
-        'SELECT at, session_hash, action, host, result, audit_uid FROM public.owner_browser_audit ORDER BY id DESC LIMIT 20');
-      for (const x of r.rows) {
-        const row = {
-          uid: x.audit_uid || null,
-          at: new Date(x.at).toISOString(), session: x.session_hash,
-          action: x.action, host: x.host, result: x.result,
-        };
-        if (!row.uid || !byUid.has(row.uid)) byUid.set(row.uid || ('db-' + row.at + row.action + row.result), row);
-      }
-    } catch (e) { /* الذاكرة وحدها تكفي */ }
-  }
-  return [...byUid.values()]
-    .sort((a, b) => String(b.at).localeCompare(String(a.at)))
-    .slice(0, 20);
+function hbAuditList(sessionId) {
+  hbAuditCleanup();
+  if (!sessionId) return [];
+  const bucket = hbAuditBySession.get(String(sessionId));
+  if (!bucket) return [];
+  return [...bucket.rows].reverse().slice(0, 20);
 }
 
 /* robots.txt: احترام منع الأتمتة قبل الفتح. جلب مثبت على IP مفحوص
@@ -4505,13 +4505,11 @@ async function hiddenBrowserTakeover(password, takeoverToken, ctx) {
       || getSettings().hiddenBrowserEnabled === false;
     if (killSwitchOff) {
       hbClearSession();
-      hbAudit(sessionId, 'takeover', null, 'kill_switch');
       return { reply: 'المتصفح الخفي موقوف بمفتاح الإيقاف يا مالك، فلا يعمل إطلاقاً حتى تعيد تشغيله من إعدادات اللوحة.' };
     }
     const authAt = ctx && Number(ctx.authenticatedAt);
     if (!sessionId || !authAt || Date.now() - authAt > HB_AUTH_MAX_AGE_MS) {
       hbClearSession();
-      hbAudit(sessionId, 'takeover', null, 'stale_session');
       return { reply: 'انتهت جلسة اللوحة الحديثة يا مالك، فلم أعبّئ شيئاً. سجّل الدخول من جديد ثم أعد الأمر.' };
     }
     if (!ownerBrowser.url || Date.now() - ownerBrowser.updatedAt > HB_SESSION_TTL_MS
@@ -4608,17 +4606,25 @@ async function hiddenBrowserCommand(message, ctx) {
   // يسقط إلى النموذج فيخترع رداً بدل سجل التدقيق الحقيقي.
   const auditCmd = /(?:سجل المتصفح|سجل التدقيق|تدقيق المتصفح|سجل المتصفح الخفي)/.test(m)
     && m.length <= 60 && !extractBrowseUrls(m).length;
-  if (!wantsOpen && !clickM && !fillM && !approve && !close && !shot && !read && !auditCmd) return null;
+  const clearAuditCmd = /^(?:امسح|مسح|احذف|حذف|انسَ|انس|صفّر|صفر)\s+(?:سجل\s+)?(?:المتصفح(?:\s+الخفي)?|التدقيق)(?:\s+(?:الآن|الان|فوراً|فورا))?\s*[.!؟?]*$/.test(m)
+    || /^(?:امسح|مسح|احذف|حذف)\s+سجل\s+المتصفح\s+الخفي(?:\s+(?:الآن|الان|فوراً|فورا))?\s*[.!؟?]*$/.test(m);
+  if (!wantsOpen && !clickM && !fillM && !approve && !close && !shot && !read && !auditCmd && !clearAuditCmd) return null;
 
   const sessionId = ctx && ctx.sessionId ? String(ctx.sessionId) : null;
   const hostOf = (u) => { try { return new URL(u).hostname; } catch (e) { return null; } };
+  if (clearAuditCmd) {
+    hbClearSession(sessionId);
+    return {
+      reply: 'مسحت سجل المتصفح الخفي فوراً يا مالك، وأغلقت جلسته ونسيت لقطاته ونتائج بحثه. لا شيء محفوظ في قاعدة البيانات.',
+      clearBrowserMemory: true,
+    };
+  }
 
   // مفتاح الإيقاف (kill switch): إعداد اللوحة أو متغير بيئة في Vercel.
   const killSwitchOff = /^(off|0|false|disabled)$/i.test(String(process.env.MKK_HIDDEN_BROWSER || '').trim())
     || getSettings().hiddenBrowserEnabled === false;
   if (killSwitchOff) {
     hbClearSession();
-    hbAudit(sessionId, 'command', null, 'kill_switch');
     return { reply: 'المتصفح الخفي موقوف بمفتاح الإيقاف يا مالك، فلا يعمل إطلاقاً حتى تعيد تشغيله من إعدادات اللوحة (🎛️ تشغيل وإيقاف المزايا).' };
   }
   // جلسة لوحة قصيرة وحديثة: دخول قبل ≤30 دقيقة وجلسة معرّفة، وإلا
@@ -4626,23 +4632,23 @@ async function hiddenBrowserCommand(message, ctx) {
   const authAt = ctx && Number(ctx.authenticatedAt);
   if (!sessionId || !authAt || Date.now() - authAt > HB_AUTH_MAX_AGE_MS) {
     hbClearSession();
-    hbAudit(sessionId, 'command', null, 'stale_session');
     return { reply: 'المتصفح الخفي يتطلب دخولاً حديثاً للوحة يا مالك (قبل نصف ساعة كحد أقصى). سجّل الخروج ثم ادخل من جديد، ثم أعد الأمر.' };
   }
   if (auditCmd) {
-    const rows = await hbAuditList();
+    const rows = hbAuditList(sessionId);
     return {
       reply: rows.length
-        ? 'سجل تدقيق المتصفح الخفي يا مالك (أمر ومضيف ورمز نتيجة فقط، بلا قيم ولا لقطات):\n'
+        ? 'سجل المتصفح الخفي لهذه الجلسة فقط يا مالك (ذاكرة مؤقتة، بلا قاعدة بيانات ولا قيم ولا لقطات، ويُنسى عند انتهاء الجلسة):\n'
           + rows.map((r) => `• ${fmtBrussels(r.at)} — ${r.action} — ${r.host || '—'} — ${r.result}`).join('\n')
-        : 'لا سجل تدقيق للمتصفح الخفي بعد يا مالك.',
+        : 'لا سجل للمتصفح الخفي في هذه الجلسة يا مالك، ولا شيء محفوظ من جلسات سابقة.',
     };
   }
   if (close && !wantsOpen) {
-    const h = hostOf(ownerBrowser.url);
-    hbClearSession();
-    hbAudit(sessionId, 'close', h, 'ok');
-    return { reply: 'أغلقت المتصفح الخفي يا مالك، وأبطلت أي موافقة معلقة.' };
+    hbClearSession(sessionId);
+    return {
+      reply: 'أغلقت المتصفح الخفي يا مالك، وأبطلت أي موافقة معلقة، ونسيت سجل هذه الجلسة ولقطاتها ونتائج بحثها.',
+      clearBrowserMemory: true,
+    };
   }
   // لا تزامن إطلاقاً + حد 5/دقيقة و30/ساعة لكل جلسة.
   if (hbBusy) {
@@ -4932,6 +4938,7 @@ function parseSession(req) {
 function revokeSession(req) {
   const sess = parseSession(req);
   if (!sess) return;
+  hbClearSession(sess.sidHash);
   revokedSessions.set(sess.sidHash, sess.exp);
   const now = Date.now();
   for (const [k, exp] of revokedSessions) if (exp < now) revokedSessions.delete(k);
@@ -5145,6 +5152,7 @@ if (adminEnabled) {
           approvalToken: hb.approvalToken || undefined,
           takeoverToken: hb.takeoverToken || undefined,
           takeoverLabel: hb.takeoverLabel || undefined,
+          clearBrowserMemory: hb.clearBrowserMemory || undefined,
         });
       }
       if (live) hbLiveAck(sess ? sess.sidHash : null, String((req.body && req.body.liveId) || ''));
@@ -5690,7 +5698,7 @@ app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.ht
 
 // تحميل إعدادات مالك من قاعدة البيانات في الخلفية عند بدء كل نسخة خادم،
 // حتى تطبَّق تعديلاته من أول طلب تقريباً دون إبطاء أي رد.
-if (process.env.DATABASE_URL) refreshSettings();
+if (process.env.DATABASE_URL) { refreshSettings(); hbPurgeLegacyAuditTable(); }
 
 if (require.main === module) {
   app.listen(PORT, () => {
@@ -5707,7 +5715,7 @@ module.exports.browseTool = { isPrivateIp, validateBrowseUrl, extractPageText, e
 module.exports.hiddenBrowser = {
   hiddenBrowserCommand, hiddenBrowserTakeover, hbIssueTakeover, ownerBrowser, hbQuickBlocked, _hbRun: hbRun,
   hbCleanText, hbCleanUrl, hbDomainBlocked, hbRobotsDisallows, hbPageBlocked,
-  hbRateLimited, hbAudit, hbAuditList, hbErrorCode, hbClearSession, hbStartPinnedProxy,
+  hbRateLimited, hbAudit, hbAuditList, hbAuditClear, hbForgetBrowserMemory, hbErrorCode, hbClearSession, hbStartPinnedProxy,
   hbLiveBegin, hbLivePush, hbLiveCapture, hbLiveFinish, hbLiveRead, hbLiveAck, hbActionStep,
-  _hbHits: hbHits, _hbLiveRuns: hbLiveRuns,
+  _hbHits: hbHits, _hbLiveRuns: hbLiveRuns, _hbAuditBySession: hbAuditBySession, _hbRobotsCache: hbRobotsCache,
 };
