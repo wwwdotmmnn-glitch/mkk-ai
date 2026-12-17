@@ -3557,18 +3557,21 @@ const HB_NAV_TIMEOUT_MS = 20000;
 const HB_SESSION_TTL_MS = 10 * 60 * 1000; // جلسة متصفح قصيرة: 10 دقائق خمول
 const HB_AUTH_MAX_AGE_MS = 30 * 60 * 1000; // المتصفح يتطلب دخول لوحة حديثاً (≤30 دقيقة)
 const HB_APPROVAL_TTL_MS = 2 * 60 * 1000; // رمز الموافقة يعيش دقيقتين ويُستهلك مرة واحدة
+const HB_TAKEOVER_TTL_MS = 2 * 60 * 1000; // نافذة أخذ تحكم مالك عند كلمة السر: دقيقتان ومرة واحدة
 const HB_DEADLINE_MS = 45000; // مهلة إجمالية لكل أمر متصفح
 const HB_MAX_REQUESTS = 300; // طلبات فرعية لكل تشغيلة
 const HB_MAX_HOSTS = 60;
 const HB_MAX_BYTES = 25 * 1024 * 1024;
 const HB_MAX_SCREENSHOT_B64 = 700 * 1024;
-const ownerBrowser = { url: null, actions: [], pending: null, updatedAt: 0, sessionId: null };
+const ownerBrowser = { url: null, actions: [], pending: null, takeover: null, cookies: null, updatedAt: 0, sessionId: null };
 let hbBusy = false;
 
 function hbClearSession() {
   ownerBrowser.url = null;
   ownerBrowser.actions = [];
   ownerBrowser.pending = null;
+  ownerBrowser.takeover = null;
+  ownerBrowser.cookies = null; // كوكيز جلسة الدخول في الذاكرة فقط، تُمسح مع الجلسة
   ownerBrowser.updatedAt = 0;
   ownerBrowser.sessionId = null;
 }
@@ -3981,9 +3984,58 @@ async function hbPerform(page, action) {
     return { error: 'no_element', message: 'لا عنصر بهذا الرقم في الصفحة الآن يا مالك. قل «اقرأ الصفحة» لترى الأرقام من جديد.' };
   }
   const sel = `[data-mkk-i="${index}"]`;
+  if (action.type === 'takeover') {
+    // أخذ تحكم مالك: هو عبّى كلمة السر بنفسه في نافذة آمنة، وقيمتها
+    // تصل هنا في الذاكرة لهذه التشغيلة فقط: لا تُحفظ في الإجراءات
+    // ولا في سجل ولا تصل النموذج، وتُمسح فور انتهاء التشغيلة.
+    if (target.type !== 'password') {
+      return { error: 'not_password_field', message: 'تغيّر الحقل في الصفحة يا مالك ولم يعد حقل كلمة سر، فتوقفت ولم أعبّئ شيئاً. اقرأ الصفحة واختر الرقم من جديد.' };
+    }
+    try {
+      await page.focus(sel);
+      await page.keyboard.down('Control');
+      await page.keyboard.press('KeyA');
+      await page.keyboard.up('Control');
+      await page.keyboard.press('Backspace');
+      await page.keyboard.type(String(action.value || ''));
+    } catch (e) {
+      return { error: 'fill_failed', message: 'تعذّرت تعبئة حقل كلمة السر يا مالك. جرّب «أخذ التحكم» من جديد.' };
+    } finally {
+      action.value = ''; // مسح القيمة من الذاكرة فور التعبئة
+    }
+    // مالك ضغط «تعبئة ومتابعة» بنفسه: هذه موافقته على نقر زر الدخول
+    // في النموذج نفسه، وإلا Enter داخل الحقل لإرسال النموذج.
+    const submitSel = await page.evaluate((i) => {
+      const el = document.querySelector(`[data-mkk-i="${i}"]`);
+      const form = el && el.closest('form');
+      const scope = form || document;
+      const btns = [...scope.querySelectorAll('button, input[type="submit"], input[type="image"]')];
+      const btn = btns.find((b) => {
+        const t = (b.getAttribute('type') || '').toLowerCase();
+        return t === 'submit' || t === 'image' || (b.tagName === 'BUTTON' && form && t === '');
+      }) || btns.find((b) => /دخول|تسجيل|log\s?in|sign\s?in|aanmelden|inloggen/i
+        .test(b.innerText || b.value || b.getAttribute('aria-label') || ''));
+      if (!btn) return null;
+      btn.setAttribute('data-mkk-submit', '1');
+      return '[data-mkk-submit="1"]';
+    }, index).catch(() => null);
+    const navP = page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 12000 }).catch(() => null);
+    try {
+      if (submitSel) await page.click(submitSel, { timeout: 10000 });
+      else { await page.focus(sel); await page.keyboard.press('Enter'); }
+    } catch (e) { /* قد يكون التنقّل بدأ فعلاً */ }
+    await Promise.race([navP, hbSleep(2500)]);
+    await hbSleep(500);
+    return { ok: true, label: target.label };
+  }
   if (action.type === 'fill') {
-    if (target.type === 'password' || target.secretField) {
-      return { error: 'password_field', message: 'هذا حقل حساس (كلمة سر أو رمز أو بطاقة) يا مالك، لا أعبّيه أبداً. تسجيل الدخول والدفع تفعلهما أنت بنفسك.' };
+    if (target.type === 'password') {
+      // لا تعبئة آلية أبداً: نتوقف ونفتح نافذة أخذ تحكم مالك ليعبّيها
+      // بنفسه. أي قيمة كتبها في أمر التعبئة تُهمل ولا تُحفظ.
+      return { needsTakeover: true, label: target.label || 'كلمة السر' };
+    }
+    if (target.secretField) {
+      return { error: 'password_field', message: 'هذا حقل حساس (رمز أو بطاقة) يا مالك، لا أعبّيه أبداً. تفعله أنت بنفسك.' };
     }
     const value = String(action.value == null ? '' : action.value).replace(/[\r\n]+/g, ' ').slice(0, 500);
     try {
@@ -4052,6 +4104,20 @@ async function hbRun(baseUrl, actions, newAction, opts) {
       ? await browser.createBrowserContext()
       : await browser.createIncognitoBrowserContext();
     const page = await context.newPage();
+    // كوكيز جلسة دخول مالك (بعد أخذ تحكمه) في ذاكرة الخادم فقط
+    // لجلسة المتصفح القصيرة: لا تُحفظ في قاعدة ولا تُسجَّل ولا تُعاد
+    // للواجهة، حتى يواصل العمل مسجّلاً دون حفظ كلمة سره أبداً.
+    if (opts && Array.isArray(opts.cookies) && opts.cookies.length) {
+      const safeCookies = opts.cookies.slice(0, 60)
+        .filter((c) => c && c.name && typeof c.value === 'string' && c.domain)
+        .map((c) => ({
+          name: c.name, value: c.value, domain: c.domain, path: c.path || '/',
+          expires: c.expires > 0 ? c.expires : undefined,
+          httpOnly: Boolean(c.httpOnly), secure: Boolean(c.secure),
+          sameSite: ['Strict', 'Lax', 'None'].includes(c.sameSite) ? c.sameSite : undefined,
+        }));
+      if (safeCookies.length) await page.setCookie(...safeCookies).catch(() => {});
+    }
     page.setDefaultNavigationTimeout(HB_NAV_TIMEOUT_MS);
     page.setDefaultTimeout(12000);
     // وكيل مستخدم صادق يعرّف بالأداة، لا تنكّر لمتصفح عادي.
@@ -4136,11 +4202,17 @@ async function hbRun(baseUrl, actions, newAction, opts) {
         return { error: 'timeout', message: 'انتهت مهلة الأمر يا مالك فتوقفت قبل التنفيذ.', snap: await snapOrNull(false) };
       }
       const r = await hbPerform(page, newAction);
+      if (r.needsTakeover) {
+        const snap = await snapOrNull(true); // لقطة التحقق قبل أخذ التحكم، ذاكرة فقط
+        const blocked = await blockedCheck(snap);
+        if (blocked) return blocked;
+        return { needsTakeover: true, label: hbCleanText(r.label, 160), snap, finalUrl: page.url(), beforeUrl, cookies: await page.cookies().catch(() => null) };
+      }
       if (r.needsApproval) {
         const snap = await snapOrNull(true); // لقطة التحقق قبل الموافقة، ذاكرة فقط
         const blocked = await blockedCheck(snap);
         if (blocked) return blocked;
-        return { needsApproval: true, label: hbCleanText(r.label, 160), snap, finalUrl: page.url(), beforeUrl };
+        return { needsApproval: true, label: hbCleanText(r.label, 160), snap, finalUrl: page.url(), beforeUrl, cookies: await page.cookies().catch(() => null) };
       }
       if (!r.ok) return { error: r.error, message: r.message, snap: await snapOrNull(false) };
       lastLabel = r.label || null;
@@ -4148,7 +4220,8 @@ async function hbRun(baseUrl, actions, newAction, opts) {
     const snap = await snapOrNull(wantScreenshot);
     const blocked = await blockedCheck(snap);
     if (blocked) return blocked;
-    return { ok: true, snap, finalUrl: page.url(), beforeUrl, actionLabel: newAction ? lastLabel : null };
+    const cookies = await page.cookies().catch(() => null);
+    return { ok: true, snap, finalUrl: page.url(), beforeUrl, actionLabel: newAction ? lastLabel : null, cookies };
   } finally {
     if (browser) await browser.close().catch(() => {});
     if (proxy) await proxy.close().catch(() => {});
@@ -4194,6 +4267,128 @@ async function hbRebaseIfNavigated(result, force) {
   ownerBrowser.url = check.url.toString();
   ownerBrowser.actions = [];
   return true;
+}
+
+
+/* إصدار نافذة أخذ تحكم مالك عند حقل كلمة سر: رمز خادمي عشوائي
+   يُحفظ مجزأً فقط، مرتبط بجلسة اللوحة وبصمة العملية، يعيش دقيقتين
+   ويُستهلك مرة واحدة. كلمة السر نفسها لا تصل هنا أبداً. */
+function hbIssueTakeover(sessionId, index, label) {
+  const takeoverToken = randomBytes(32).toString('base64url');
+  ownerBrowser.takeover = {
+    index: Number(index),
+    label: String(label || 'كلمة السر'),
+    sessionId,
+    tokenHash: sha256Hex(takeoverToken),
+    opHash: hbOpHash(index, label),
+    expiresAt: Date.now() + HB_TAKEOVER_TTL_MS,
+  };
+  ownerBrowser.pending = null;
+  ownerBrowser.updatedAt = Date.now();
+  return takeoverToken;
+}
+
+/* تنفيذ أخذ تحكم مالك: عبّى كلمة السر بنفسه في النافذة الآمنة.
+   القيمة تعيش في ذاكرة هذه التشغيلة فقط: لا تُحفظ في الإجراءات
+   ولا في سجل تدقيق ولا تصل النموذج ولا تُعاد للواجهة، وتُمسح من
+   الإجراء فور التعبئة داخل hbPerform. كوكيز جلسة الدخول الناتجة
+   تبقى في ذاكرة جلسة المتصفح القصيرة وحدها حتى يواصل العمل. */
+async function hiddenBrowserTakeover(password, takeoverToken, ctx) {
+  let secret = typeof password === 'string' ? password : '';
+  const sessionId = ctx && ctx.sessionId ? String(ctx.sessionId) : null;
+  const hostOf = (u) => { try { return new URL(u).hostname; } catch (e) { return null; } };
+  try {
+    const killSwitchOff = /^(off|0|false|disabled)$/i.test(String(process.env.MKK_HIDDEN_BROWSER || '').trim())
+      || getSettings().hiddenBrowserEnabled === false;
+    if (killSwitchOff) {
+      hbClearSession();
+      hbAudit(sessionId, 'takeover', null, 'kill_switch');
+      return { reply: 'المتصفح الخفي موقوف بمفتاح الإيقاف يا مالك، فلا يعمل إطلاقاً حتى تعيد تشغيله من إعدادات اللوحة.' };
+    }
+    const authAt = ctx && Number(ctx.authenticatedAt);
+    if (!sessionId || !authAt || Date.now() - authAt > HB_AUTH_MAX_AGE_MS) {
+      hbClearSession();
+      hbAudit(sessionId, 'takeover', null, 'stale_session');
+      return { reply: 'انتهت جلسة اللوحة الحديثة يا مالك، فلم أعبّئ شيئاً. سجّل الدخول من جديد ثم أعد الأمر.' };
+    }
+    if (!ownerBrowser.url || Date.now() - ownerBrowser.updatedAt > HB_SESSION_TTL_MS
+      || ownerBrowser.sessionId !== sessionId) {
+      hbClearSession();
+      hbAudit(sessionId, 'takeover', null, 'no_session');
+      return { reply: 'لا صفحة مفتوحة بالمتصفح الخفي الآن يا مالك، فلم أعبّئ شيئاً. افتح الصفحة من جديد أولاً.' };
+    }
+    const pending = ownerBrowser.takeover;
+    const token = String(takeoverToken || '');
+    const tokenOk = Boolean(pending && token
+      && pending.sessionId === sessionId
+      && pending.expiresAt > Date.now()
+      && pending.opHash === hbOpHash(pending.index, pending.label)
+      && safeEqual(sha256Hex(token), pending.tokenHash));
+    // الرمز يُستهلك بمجرد المحاولة، نجحت أم فشلت: لا إعادة استخدام.
+    ownerBrowser.takeover = null;
+    if (!pending) return { reply: 'لا نافذة أخذ تحكم تنتظرك الآن يا مالك، فلم أعبّئ شيئاً.' };
+    if (!tokenOk) {
+      hbAudit(sessionId, 'takeover', hostOf(ownerBrowser.url), 'bad_token');
+      return { reply: 'رمز أخذ التحكم غير صالح أو منتهٍ أو لعملية أخرى يا مالك، فلم أعبّئ شيئاً. اطلب تعبئة حقل كلمة السر من جديد ووافِق خلال دقيقتين من نفس جلسة اللوحة.' };
+    }
+    if (!secret || secret.length > 512) {
+      hbAudit(sessionId, 'takeover', hostOf(ownerBrowser.url), 'empty_secret');
+      return { reply: 'لم تصل كلمة سر صالحة من النافذة يا مالك، فلم أعبّئ شيئاً. اطلب تعبئة الحقل من جديد.' };
+    }
+    if (hbBusy) return { reply: 'المتصفح الخفي مشغول بأمر سابق يا مالك، انتظر ثواني ثم اطلب تعبئة الحقل من جديد.' };
+    if (hbRateLimited(sessionId)) {
+      hbAudit(sessionId, 'takeover', hostOf(ownerBrowser.url), 'rate_limited');
+      return { reply: 'وصلت إلى حد أوامر المتصفح الخفي يا مالك (5 في الدقيقة و30 في الساعة) حمايةً لحصتك المجانية. انتظر قليلاً ثم جرّب مجدداً.' };
+    }
+    hbBusy = true;
+    try {
+      const action = { type: 'takeover', index: pending.index, label: pending.label, value: secret };
+      secret = '';
+      const result = await hbRun(ownerBrowser.url, ownerBrowser.actions, action,
+        { screenshot: false, cookies: ownerBrowser.cookies });
+      action.value = '';
+      if (!result.ok) {
+        hbAudit(sessionId, 'takeover', hostOf(ownerBrowser.url), result.error || 'failed');
+        if (result.error === 'automation_blocked') hbClearSession();
+        return { reply: result.message || 'تعذّرت متابعة الدخول بعد أخذ تحكمك يا مالك. اقرأ الصفحة من جديد.' };
+      }
+      if (result.cookies) ownerBrowser.cookies = result.cookies;
+      ownerBrowser.updatedAt = Date.now();
+      hbAudit(sessionId, 'takeover', hostOf(ownerBrowser.url), 'ok');
+      // ما زال حقل كلمة سر في الصفحة: الدخول لم يكتمل غالباً، فافتح
+      // النافذة من جديد لنفس الحقل دون مسح خطواتك السابقة (اسم المستخدم).
+      const pwEl = ((result.snap && result.snap.elements) || []).find((e) => e.type === 'password');
+      if (pwEl) {
+        const retryToken = hbIssueTakeover(sessionId, pwEl.i, pwEl.label || 'كلمة السر');
+        hbAudit(sessionId, 'takeover_issued', hostOf(ownerBrowser.url), 'pending');
+        return {
+          reply: 'عبّيت كلمة السر بنفسك يا مالك وواصلت، لكن الصفحة ما زالت تطلب كلمة السر، فالدخول لم يكتمل بعد.\n\n'
+            + formatBrowserSnap(result.snap)
+            + '\n\nفتحت لك نافذة أخذ التحكم من جديد إن أردت المحاولة مرة أخرى خلال دقيقتين.',
+          takeoverToken: retryToken,
+          takeoverLabel: hbCleanText(pwEl.label || 'كلمة السر', 160),
+        };
+      }
+      // اكتمل الدخول: الصفحة الناتجة أساس جديد وتُمسح السلسلة حتى لا
+      // تُعاد تعبئة اسم المستخدم على صفحة ما بعد الدخول، وكوكيز الجلسة
+      // في الذاكرة وحدها تجعل أوامرك التالية مسجّلة.
+      const kept = await hbRebaseIfNavigated(result, true);
+      if (kept) ownerBrowser.sessionId = sessionId;
+      return {
+        reply: formatBrowserSnap(result.snap, 'عبّيت كلمة السر بنفسك يا مالك، وواصل المتصفح الخفي من بعدك.')
+          + (kept
+            ? '\n\nجلستك مسجّلة الآن في ذاكرة المتصفح الخفي القصيرة فقط، وكلمة سرك لم تُحفظ ولم تُسجَّل. أكمل أوامرك: «انقر رقم» أو «عبّي رقم بـ…»، أو «أغلق المتصفح» لإنهاء الجلسة.'
+            : '\n\nأغلقت الجلسة بعدها يا مالك لأن الصفحة الناتجة ليست رابطاً عاماً مسموحاً أستطيع متابعته.'),
+      };
+    } catch (e) {
+      hbAudit(sessionId, 'takeover', hostOf(ownerBrowser.url), 'error');
+      return { reply: 'تعذّرت متابعة الدخول بعد أخذ تحكمك الآن يا مالك، ولم تُحفظ كلمة سرك. جرّب مجدداً بعد قليل.' };
+    } finally {
+      hbBusy = false;
+    }
+  } finally {
+    secret = '';
+  }
 }
 
 async function hiddenBrowserCommand(message, ctx) {
@@ -4293,6 +4488,7 @@ async function hiddenBrowserCommand(message, ctx) {
       return { reply: 'لا صفحة مفتوحة بالمتصفح الخفي الآن يا مالك (انتهت الجلسة القصيرة أو تغيّرت جلسة اللوحة). قل «افتح بالمتصفح الخفي» مع الرابط أولاً.' };
     }
     if (approve) {
+      ownerBrowser.takeover = null; // أي أمر آخر يبطل نافذة أخذ التحكم
       const pending = ownerBrowser.pending;
       const token = String((ctx && ctx.approvalToken) || '');
       const tokenOk = Boolean(pending && token
@@ -4309,12 +4505,13 @@ async function hiddenBrowserCommand(message, ctx) {
       }
       const { index, label } = pending;
       const result = await hbRun(ownerBrowser.url, ownerBrowser.actions,
-        { type: 'click', index, label, approved: true }, { screenshot: false });
+        { type: 'click', index, label, approved: true }, { screenshot: false, cookies: ownerBrowser.cookies });
       if (!result.ok) {
         hbAudit(sessionId, 'approve', hostOf(ownerBrowser.url), result.error || 'failed');
         if (result.error === 'automation_blocked') hbClearSession();
         return { reply: result.message || 'تعذّر تنفيذ النقرة بعد الموافقة يا مالك. اقرأ الصفحة من جديد.' };
       }
+      if (result.cookies) ownerBrowser.cookies = result.cookies;
       ownerBrowser.updatedAt = Date.now();
       hbAudit(sessionId, 'approve', hostOf(ownerBrowser.url), 'ok');
       const kept = await hbRebaseIfNavigated(result, true);
@@ -4327,13 +4524,15 @@ async function hiddenBrowserCommand(message, ctx) {
       };
     }
     if (shot || read) {
-      ownerBrowser.pending = null; // أي أمر آخر يبطل الموافقة المعلقة
-      const result = await hbRun(ownerBrowser.url, ownerBrowser.actions, null, { screenshot: shot });
+      ownerBrowser.pending = null;
+      ownerBrowser.takeover = null; // أي أمر آخر يبطل الموافقة المعلقة
+      const result = await hbRun(ownerBrowser.url, ownerBrowser.actions, null, { screenshot: shot, cookies: ownerBrowser.cookies });
       if (!result.ok) {
         hbAudit(sessionId, shot ? 'screenshot' : 'read', hostOf(ownerBrowser.url), result.error || 'failed');
         if (result.error === 'automation_blocked') hbClearSession();
         return { reply: result.message || 'تعذّرت قراءة الصفحة الآن يا مالك. افتحها من جديد.' };
       }
+      if (result.cookies) ownerBrowser.cookies = result.cookies;
       ownerBrowser.updatedAt = Date.now();
       hbAudit(sessionId, shot ? 'screenshot' : 'read', hostOf(ownerBrowser.url), 'ok');
       return {
@@ -4347,10 +4546,27 @@ async function hiddenBrowserCommand(message, ctx) {
         return { reply: `وصلت جلستك إلى حد ${HB_MAX_ACTIONS} خطوة يا مالك، فلا أضيف خطوات جديدة حتى لا تطول إعادة التنفيذ كل مرة. افتح الصفحة من جديد بـ«افتح بالمتصفح الخفي» مع الرابط وابدأ جلسة جديدة.` };
       }
       ownerBrowser.pending = null;
+      ownerBrowser.takeover = null;
       const newAction = fillM
         ? { type: 'fill', index: Number(fillM[1]), value: fillM[2].trim().slice(0, 500) }
         : { type: 'click', index: Number(clickM[1]) };
-      const result = await hbRun(ownerBrowser.url, ownerBrowser.actions, newAction, { screenshot: false });
+      const result = await hbRun(ownerBrowser.url, ownerBrowser.actions, newAction, { screenshot: false, cookies: ownerBrowser.cookies });
+      if (result.needsTakeover) {
+        // توقف عند حقل كلمة السر: نافذة أخذ تحكم مالك ليعبّيها بنفسه.
+        // أي قيمة كتبها في أمر التعبئة أُهملت ولم تُحفظ أبداً.
+        if (result.cookies) ownerBrowser.cookies = result.cookies;
+        const takeoverToken = hbIssueTakeover(sessionId, newAction.index, result.label);
+        hbAudit(sessionId, 'takeover_issued', hostOf(ownerBrowser.url), 'pending');
+        return {
+          reply: '⏸️ توقفت عند حقل كلمة السر يا مالك، وفتحت لك نافذة أخذ التحكم لتعبّيها بنفسك.\n\n'
+            + formatBrowserSnap(result.snap)
+            + '\n\nعبّئ كلمة السر في النافذة واضغط «تعبئة ومتابعة» خلال دقيقتين، فيواصل المتصفح من بعدك. كلمة سرك لا تُحفظ ولا تُسجَّل ولا تصل النموذج أبداً، وأي أمر آخر يبطل النافذة.',
+          image: result.snap.screenshot || undefined,
+          imageSensitive: Boolean(result.snap.screenshot),
+          takeoverToken,
+          takeoverLabel: hbCleanText(result.label || 'كلمة السر', 160),
+        };
+      }
       if (result.needsApproval) {
         // رمز خادمي عشوائي، يُحفظ مجزأً فقط، مرتبط بالجلسة والعملية،
         // يعيش دقيقتين ويُستهلك مرة واحدة. يصل الواجهة في حقل منفصل
@@ -4380,6 +4596,7 @@ async function hiddenBrowserCommand(message, ctx) {
         if (result.error === 'automation_blocked') hbClearSession();
         return { reply: result.message || (fillM ? 'تعذّرت تعبئة هذا الحقل يا مالك. اقرأ الصفحة لترى الأرقام.' : 'تعذّرت النقرة يا مالك. اقرأ الصفحة لترى الأرقام.') };
       }
+      if (result.cookies) ownerBrowser.cookies = result.cookies;
       ownerBrowser.updatedAt = Date.now();
       hbAudit(sessionId, fillM ? 'fill' : 'click', hostOf(ownerBrowser.url), 'ok');
       if (fillM) {
@@ -4688,6 +4905,8 @@ if (adminEnabled) {
           ok: true, tool: 'hidden-browser', reply: hb.reply, image: hb.image,
           imageSensitive: hb.imageSensitive || undefined,
           approvalToken: hb.approvalToken || undefined,
+          takeoverToken: hb.takeoverToken || undefined,
+          takeoverLabel: hb.takeoverLabel || undefined,
         });
       }
     }
@@ -4744,6 +4963,25 @@ if (adminEnabled) {
         : 'تعذّر الرد الآن يا مالك، فقد تكون الحصة المجانية مشغولة. جرّب مجدداً بعد قليل.';
     }
     return res.json({ ok: true, reply, tool });
+  });
+
+  // نافذة أخذ تحكم مالك عند حقل كلمة السر: القيمة تصل هنا من نافذته
+  // الآمنة في لوحته السرية فقط، ولا تُسجَّل ولا تصل النموذج ولا تُحفظ.
+  app.post(base + '/api/owner-browser-takeover', requireSession, async (req, res) => {
+    if (liveRateLimited('owner-takeover:' + clientIp(req), 10)) {
+      return res.status(429).json({ ok: false, error: 'طلبات كثيرة في وقت قصير. انتظر قليلاً ثم جرّب مجدداً.' });
+    }
+    const sess = parseSession(req);
+    const out = await hiddenBrowserTakeover(
+      req.body && req.body.password,
+      String((req.body && req.body.takeoverToken) || '').slice(0, 200),
+      { sessionId: sess ? sess.sidHash : null, authenticatedAt: sess ? sess.iat : 0 });
+    if (req.body) req.body.password = '';
+    return res.json({
+      ok: true, tool: 'hidden-browser', reply: out.reply,
+      takeoverToken: out.takeoverToken || undefined,
+      takeoverLabel: out.takeoverLabel || undefined,
+    });
   });
 
   app.get(base + '/api/owner-tasks', requireSession, async (req, res) => {
@@ -5204,7 +5442,7 @@ module.exports = app;
 module.exports.browseTool = { isPrivateIp, validateBrowseUrl, extractPageText, extractBrowseUrls, browseSearchQuery, fetchBrowsePage, fetchBrowseOnce, browseSearch };
 // للاختبار المحلي فقط (لا مسار HTTP): أوامر المتصفح الخفي وتشغيلته الداخلية.
 module.exports.hiddenBrowser = {
-  hiddenBrowserCommand, ownerBrowser, hbQuickBlocked, _hbRun: hbRun,
+  hiddenBrowserCommand, hiddenBrowserTakeover, hbIssueTakeover, ownerBrowser, hbQuickBlocked, _hbRun: hbRun,
   hbCleanText, hbCleanUrl, hbDomainBlocked, hbRobotsDisallows, hbPageBlocked,
   hbRateLimited, hbAudit, hbAuditList, hbClearSession, hbStartPinnedProxy,
   _hbHits: hbHits,

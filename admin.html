@@ -75,6 +75,8 @@
   .task-item { display: flex; align-items: center; gap: 10px; border-top: 1px solid #262c4d; padding: 10px 0; flex-wrap: wrap; }
   .task-item.done .task-title { text-decoration: line-through; color: #9aa3cf; }
   .task-due { color: #ffb020; font-size: 13px; }
+  .takeover-overlay { position: fixed; inset: 0; background: rgba(5,7,18,.72); display: flex; align-items: center; justify-content: center; padding: 18px; z-index: 50; }
+  .takeover-box { background: #171b31; border: 1px solid #6c4cf1; border-radius: 16px; padding: 20px; max-width: 420px; width: 100%; }
 </style>
 </head>
 <body>
@@ -111,6 +113,22 @@
       </div>
       <p class="muted" id="ownerStatus"></p>
     </section>
+
+    <!-- نافذة أخذ تحكم مالك عند حقل كلمة السر: يعبّيها بنفسه، لا تُحفظ
+         ولا تدخل سجل المحادثة ولا تصل النموذج، وتُمسح فور الإرسال. -->
+    <div id="takeoverOverlay" class="takeover-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="takeoverTitle">
+      <div class="takeover-box">
+        <h2 id="takeoverTitle">🔐 أخذ التحكم يا مالك</h2>
+        <p class="muted" style="margin:0 0 12px">توقف المتصفح الخفي عند حقل كلمة السر. عبّئها أنت بنفسك هنا واضغط «تعبئة ومتابعة» فيواصل من بعدك. كلمة سرك لا تُحفظ ولا تُسجَّل ولا تصل النموذج أبداً، والنافذة صالحة دقيقتين ومرة واحدة.</p>
+        <label for="takeoverPassword" id="takeoverLabel">كلمة السر</label>
+        <input id="takeoverPassword" type="password" autocomplete="current-password" dir="ltr">
+        <div class="row">
+          <button id="takeoverCancelBtn" class="ghost small" type="button">إلغاء</button>
+          <button id="takeoverSubmitBtn" class="primary" style="width:auto" type="button">تعبئة ومتابعة</button>
+        </div>
+        <p class="muted" id="takeoverStatus" style="margin:10px 0 0"></p>
+      </div>
+    </div>
 
     <section class="card">
       <div class="row">
@@ -1044,6 +1062,60 @@
   var ownerAttachment = null;
   var ownerBusy = false;
   var ownerApprovalToken = null; // ذاكرة الصفحة فقط: لا يُحفظ ولا يدخل السجل
+  var ownerTakeoverToken = null; // رمز نافذة أخذ التحكم: ذاكرة الصفحة فقط
+  function ownerShowTakeover(token, label) {
+    ownerTakeoverToken = token || null;
+    if (!ownerTakeoverToken) { $('takeoverOverlay').classList.add('hidden'); return; }
+    $('takeoverLabel').textContent = label || 'كلمة السر';
+    $('takeoverPassword').value = '';
+    $('takeoverStatus').textContent = '';
+    $('takeoverOverlay').classList.remove('hidden');
+    $('takeoverPassword').focus();
+  }
+  function ownerHideTakeover() {
+    ownerTakeoverToken = null;
+    $('takeoverPassword').value = '';
+    $('takeoverOverlay').classList.add('hidden');
+  }
+  $('takeoverCancelBtn').addEventListener('click', function () {
+    ownerHideTakeover();
+    ownerAddMsg('assistant', 'ألغيت أخذ التحكم يا مالك، ولم أعبّئ شيئاً. المتصفح الخفي ما زال على الصفحة نفسها.');
+  });
+  $('takeoverPassword').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); $('takeoverSubmitBtn').click(); }
+  });
+  $('takeoverSubmitBtn').addEventListener('click', function () {
+    if (!ownerTakeoverToken || ownerBusy) return;
+    var secret = $('takeoverPassword').value;
+    if (!secret) { $('takeoverStatus').textContent = 'عبّئ كلمة السر أولاً يا مالك.'; return; }
+    var token = ownerTakeoverToken;
+    ownerHideTakeover(); // تُمسح القيمة من الحقل فوراً قبل أي انتظار
+    ownerBusy = true;
+    $('ownerSendBtn').disabled = true;
+    $('ownerStatus').textContent = 'جارٍ المتابعة بعد أخذ تحكمك…';
+    api('/api/owner-browser-takeover', {
+      method: 'POST',
+      body: JSON.stringify({ takeoverToken: token, password: secret })
+    }).then(function (r) {
+      secret = '';
+      ownerBusy = false;
+      $('ownerSendBtn').disabled = false;
+      $('ownerStatus').textContent = '';
+      if (r.body && r.body.ok) {
+        ownerAddMsg('assistant', r.body.reply);
+        ownerHistory.push({ role: 'assistant', content: '[أخذ تحكم مالك عند كلمة السر — لا يُحفظ في السجل]' });
+        if (r.body.takeoverToken) ownerShowTakeover(r.body.takeoverToken, r.body.takeoverLabel);
+      } else {
+        ownerAddMsg('assistant', (r.body && r.body.error) || 'تعذّرت المتابعة الآن. جرّب مجدداً.');
+      }
+    }).catch(function () {
+      secret = '';
+      ownerBusy = false;
+      $('ownerSendBtn').disabled = false;
+      $('ownerStatus').textContent = '';
+      ownerAddMsg('assistant', 'تعذّر الاتصال بالخادم، ولم تُحفظ كلمة سرك. جرّب مجدداً.');
+    });
+  });
   function ownerAddMsg(role, text, image, imageSensitive) {
     var box = $('ownerMsgs');
     var hint = box.querySelector('p.muted');
@@ -1133,6 +1205,7 @@
         $('ownerStatus').textContent = '';
         if (r.body && r.body.ok) {
           ownerApprovalToken = r.body.approvalToken || null;
+          if (r.body.takeoverToken) ownerShowTakeover(r.body.takeoverToken, r.body.takeoverLabel);
           ownerAddMsg('assistant', r.body.reply, r.body.image, r.body.imageSensitive);
           ownerHistory.push({ role: 'user', content: text || 'حلّل هذا الملف' });
           // محتوى صفحات المتصفح الخفي لا يدخل سجل المحادثة: لا تسريب
