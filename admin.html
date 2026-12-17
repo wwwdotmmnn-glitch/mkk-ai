@@ -380,6 +380,7 @@
       { key: 'imageGenEnabled', label: 'توليد الصور المجاني', type: 'checkbox', hint: 'الزائر يكتب «ارسم…» فيولّد صورة. يعمل فوراً بلا حساب عبر Pollinations المجاني (صورة كل نحو 45 ثانية وعليها شعار صغير)، وإن وضعت CLOUDFLARE_ACCOUNT_ID وCLOUDFLARE_API_TOKEN في Vercel صار أسرع وبلا شعار.' },
       { key: 'fileAnalysisEnabled', label: 'تحليل ملفات الزوار (PDF وWord وExcel وصور وغيرها)', type: 'checkbox', hint: 'الزائر يرفق ملفاً حتى 3 ميغابايت فيقرأه المساعد ويجيب عنه بالعربية أو الهولندية. الملف نفسه لا يُحفظ في قاعدة البيانات أبداً، يظهر في سجل المحادثة اسمه وسؤال الزائر فقط.' },
       { key: 'pageBrowseEnabled', label: '🔎 تصفح وقراءة الصفحات (رابط يعطيه الزائر أو طلب بحث صريح)', type: 'checkbox', hint: 'الزائر يعطي رابط صفحة عامة أو يقول «ابحث عن…» فيقرأ المساعد الصفحة ويجيب منها بالعربية أو الهولندية مع ذكر المصدر. الروابط الداخلية والخاصة ممنوعة، والقراءة بمهلة وحجم محدودين، ولا تُنفَّذ أي أوامر مكتوبة داخل الصفحات.' },
+      { key: 'hiddenBrowserEnabled', label: '🕵️ المتصفح الخفي لك وحدك (فتح ونقر وتعبئة من دردشة اللوحة)', type: 'checkbox', hint: 'مفتاح إيقاف فوري: إن أوقفته لا يعمل المتصفح الخفي إطلاقاً حتى تعيد تشغيله. يعمل لك وحدك بعد دخول حديث للوحة، ويتوقف قبل الإرسال أو الدفع حتى توافق، ولا يفتح بنوكاً أو بريداً أو مواقع حكومية أو دفع.' },
       { key: 'clonedVoiceEnabled', label: 'الصوت المستنسخ مفعّل (إن أوقفته، تُقرأ الردود بصوت جهاز الزائر)', type: 'checkbox' },
     ]},
     { title: '🔊 الصوت', hint: 'معرف الصوت ونموذجه وحدود استخدامه', fields: [
@@ -1042,24 +1043,27 @@
   var ownerHistory = [];
   var ownerAttachment = null;
   var ownerBusy = false;
-  function ownerAddMsg(role, text, image) {
+  var ownerApprovalToken = null; // ذاكرة الصفحة فقط: لا يُحفظ ولا يدخل السجل
+  function ownerAddMsg(role, text, image, imageSensitive) {
     var box = $('ownerMsgs');
     var hint = box.querySelector('p.muted');
     if (hint && !ownerHistory.length) hint.remove();
     var div = document.createElement('div');
     div.className = 'msg ' + (role === 'user' ? 'user' : 'assistant');
     div.innerHTML = '<span class="who">' + (role === 'user' ? 'أنت يا مالك' : 'mkk Ai') + '</span>' + esc(text || '');
-    if (image && /^data:image\//.test(image)) {
+    if (image && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(image)) {
       var img = document.createElement('img');
       img.src = image;
       img.alt = 'صورة مولّدة';
       div.appendChild(img);
-      var dl = document.createElement('a');
-      dl.href = image;
-      dl.download = 'mkk-image.jpg';
-      dl.textContent = 'تنزيل الصورة';
-      dl.style.color = '#9aa3cf';
-      div.appendChild(dl);
+      if (!imageSensitive) {
+        var dl = document.createElement('a');
+        dl.href = image;
+        dl.download = 'mkk-image.jpg';
+        dl.textContent = 'تنزيل الصورة';
+        dl.style.color = '#9aa3cf';
+        div.appendChild(dl);
+      }
     }
     box.appendChild(div);
     box.scrollTop = box.scrollHeight;
@@ -1121,15 +1125,21 @@
     ownerAddMsg('user', (text || 'حلّل هذا الملف') + (ownerAttachment ? '\n📎 ' + ownerAttachment.name : ''));
     var payload = { message: text, history: ownerHistory.slice(-20) };
     if (ownerAttachment) payload.file = ownerAttachment;
+    if (ownerApprovalToken) payload.approvalToken = ownerApprovalToken;
     api('/api/owner-chat', { method: 'POST', body: JSON.stringify(payload) })
       .then(function (r) {
         ownerBusy = false;
         $('ownerSendBtn').disabled = false;
         $('ownerStatus').textContent = '';
         if (r.body && r.body.ok) {
-          ownerAddMsg('assistant', r.body.reply, r.body.image);
+          ownerApprovalToken = r.body.approvalToken || null;
+          ownerAddMsg('assistant', r.body.reply, r.body.image, r.body.imageSensitive);
           ownerHistory.push({ role: 'user', content: text || 'حلّل هذا الملف' });
-          ownerHistory.push({ role: 'assistant', content: String(r.body.reply || '').slice(0, 2000) });
+          // محتوى صفحات المتصفح الخفي لا يدخل سجل المحادثة: لا تسريب
+          // ولا حقن أوامر على النموذج في رسائل لاحقة.
+          ownerHistory.push({ role: 'assistant', content: r.body.tool === 'hidden-browser'
+            ? '[نتيجة متصفح خفي — محتوى صفحة لا يُحفظ في السجل]'
+            : String(r.body.reply || '').slice(0, 2000) });
           $('ownerInput').value = '';
           ownerAttachment = null;
           $('ownerAttachName').classList.add('hidden');
