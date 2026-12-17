@@ -88,7 +88,7 @@
   .owner-live-toast { position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); z-index: 5; max-width: 92%; padding: 4px 12px; border-radius: 999px; background: rgba(5,7,18,.55); color: #eef0ff; font-size: 13px; line-height: 1.6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
   .owner-live-toast:empty { display: none; }
   .owner-live-bar { flex: none; display: flex; align-items: center; gap: 6px; padding: 8px; padding-bottom: calc(8px + env(safe-area-inset-bottom)); background: rgba(15,18,32,.97); border-top: 1px solid #262c4d; }
-  .owner-live-bar input { flex: 1; min-width: 0; margin: 0; padding: 10px 12px; font-size: 15px; }
+  .owner-live-bar input { flex: 1; min-width: 0; margin: 0; padding: 10px 12px; font-size: 16px; }
   .owner-live-bar button { flex: none; padding: 10px 13px; font-size: 15px; }
   .owner-tap-marker { position: absolute; width: 34px; height: 34px; margin: -17px 0 0 -17px; border: 3px solid #ffb020; border-radius: 50%; pointer-events: none; z-index: 3; box-shadow: 0 0 0 2px rgba(5,7,18,.55), 0 0 18px rgba(255,176,32,.8); }
   .owner-tap-marker::after { content: ''; position: absolute; inset: 11px; border-radius: 50%; background: #ffb020; }
@@ -138,7 +138,7 @@
           <div id="ownerLiveStep" class="owner-live-toast">جارٍ الفتح…</div>
         </div>
         <div class="owner-live-bar">
-          <input id="ownerCmdInput" placeholder="أمر… أو انقر حقلاً في الصفحة للكتابة فيه" autocomplete="off">
+          <input id="ownerCmdInput" placeholder="أمر… أو انقر حقلاً في الصفحة للكتابة فيه" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="send">
           <button id="ownerControlBackBtn" class="ghost" type="button" title="حذف حرف" aria-label="حذف حرف">⌫</button>
           <button id="ownerControlTypeBtn" class="ghost" type="button" title="اكتب في الصفحة" aria-label="اكتب في الصفحة">⌨️</button>
           <button id="ownerCmdSendBtn" class="primary" style="width:auto" type="button" title="تنفيذ الأمر" aria-label="تنفيذ الأمر">▶</button>
@@ -1107,7 +1107,7 @@
   var ownerApprovalToken = null; // ذاكرة الصفحة فقط: لا يُحفظ ولا يدخل السجل
   var ownerTakeoverToken = null; // رمز نافذة أخذ التحكم: ذاكرة الصفحة فقط
   // ---- المتصفح الخفي كالمتصفح الحي: أحدث شاشة تملأ العرض كاملاً ----
-  var ownerLive = { id: null, cursor: 0, timer: null, frames: [], polling: false, shownImage: null, panX: 0, viewW: 390, viewH: 844, focusedField: null };
+  var ownerLive = { id: null, cursor: 0, timer: null, frames: [], polling: false, shownImage: null, panX: 0, viewW: 390, viewH: 844, focusedField: null, pendingTap: false };
   // طابور لمسات التحكم: ذاكرة الصفحة فقط، لا يُحفظ أبداً. اللمسات
   // أثناء انشغال تشغيلة تُجمع وتُدمج في الدفعة التالية.
   var ownerControlQueue = [];
@@ -1191,21 +1191,33 @@
     var w = stage && stage.clientWidth ? stage.clientWidth : window.innerWidth;
     var h = stage && stage.clientHeight ? stage.clientHeight : Math.max(520, window.innerHeight - 56);
     ownerLive.viewW = Math.max(320, Math.min(520, Math.round(w)));
-    ownerLive.viewH = Math.max(520, Math.min(1000, Math.round(h)));
+    // فتح لوحة مفاتيح الهاتف يقلّص المسرح: لا نغيّر مقاس عرض
+    // الخادم أثناء الجلسة، وإلا تحرّكت الحقول واختلّت إحداثيات
+    // النقر وإعادة الخطوات. نثبّت أكبر ارتفاع قِيس في هذه الجلسة.
+    var measuredH = Math.max(520, Math.min(1000, Math.round(h)));
+    ownerLive.maxViewH = Math.max(ownerLive.maxViewH || 0, measuredH);
+    ownerLive.viewH = ownerLive.maxViewH;
     return { w: ownerLive.viewW, h: ownerLive.viewH };
   }
   // نقر حقل نصي في الصفحة: الشريط السفلي يصير لوحة كتابة الحقل
   // نفسه، وزر ▶ وEnter يكتبان فيه لا يرسلان أمر دردشة.
-  function ownerSetFocusedField(f) {
+  function ownerSetFocusedField(f, keepKeyboard) {
     var input = $('ownerCmdInput');
+    ownerLive.pendingTap = false;
     if (f && f.kind === 'text') {
       ownerLive.focusedField = f;
       input.placeholder = '✍️ اكتب في «' + String(f.label || 'الحقل').slice(0, 40) + '» ثم ▶';
       ownerLiveToast('اكتب الآن في الشريط السفلي ثم ▶');
-      setTimeout(function () { try { input.focus(); } catch (e) {} }, 60);
+      // اللوحة مفتوحة أصلاً من تركيز النقرة نفسها؛ هذا التركيز
+      // المتزامن يبقيها فقط، ولا يعتمد على إيماءة فاتت.
+      if (document.activeElement !== input) { try { input.focus(); } catch (e) {} }
     } else {
       ownerLive.focusedField = null;
       input.placeholder = 'أمر… أو انقر حقلاً في الصفحة للكتابة فيه';
+      // النقرة لم تكن على حقل كتابة: أغلق اللوحة التي فُتحت
+      // احتياطاً مع النقرة، إلا إن كانت نافذة كلمة السر ستفتح
+      // فتنتقل اللوحة إليها دون إغلاق وفتح.
+      if (!keepKeyboard && document.activeElement === input) input.blur();
     }
   }
   function ownerStartLive(preserve) {
@@ -1220,7 +1232,7 @@
       ownerLive.cursor = 0;
       ownerLiveRender();
     } else {
-      ownerLive = { id: id, cursor: 0, timer: null, frames: [], polling: false, shownImage: null, panX: 0, viewW: 390, viewH: 844, focusedField: null };
+      ownerLive = { id: id, cursor: 0, timer: null, frames: [], polling: false, shownImage: null, panX: 0, viewW: 390, viewH: 844, focusedField: null, pendingTap: false };
       $('ownerLiveImg').removeAttribute('src');
       $('ownerLiveImg').classList.add('hidden');
       ownerLiveToast('جارٍ الفتح…');
@@ -1283,7 +1295,7 @@
     ownerStopLiveTimer();
     if (id) ownerLiveAck(id);
     ownerResetLiveUi();
-    ownerLive = { id: null, cursor: 0, timer: null, frames: [], polling: false, shownImage: null, panX: 0, viewW: 390, viewH: 844, focusedField: null };
+    ownerLive = { id: null, cursor: 0, timer: null, frames: [], polling: false, shownImage: null, panX: 0, viewW: 390, viewH: 844, focusedField: null, pendingTap: false };
     $('ownerLiveImg').removeAttribute('src');
     $('ownerLive').classList.add('hidden');
   });
@@ -1349,7 +1361,7 @@
         } else {
           ownerAddMsg('assistant', r.body.reply, r.body.image, r.body.imageSensitive);
         }
-        ownerSetFocusedField(r.body.focused || null);
+        ownerSetFocusedField(r.body.focused || null, Boolean(r.body.takeoverToken));
         if (r.body.takeoverToken) ownerShowTakeover(r.body.takeoverToken, r.body.takeoverLabel);
       } else {
         ownerControlQueue = [];
@@ -1417,6 +1429,10 @@
   $('ownerLiveImg').addEventListener('pointerdown', function (e) {
     var img = $('ownerLiveImg');
     if (!img.naturalWidth || !img.naturalHeight) return;
+    // منع أحداث الفأرة التوافقية بعد اللمس: mousedown الافتراضي
+    // يسحب التركيز من حقل الشريط السفلي فيغلق لوحة المفاتيح
+    // فور فتحها بتركيز النقرة.
+    e.preventDefault();
     ownerPointer = {
       id: e.pointerId, startX: e.clientX, startY: e.clientY,
       lastX: e.clientX, lastY: e.clientY, at: Date.now(), dragging: false, mode: null,
@@ -1461,6 +1477,15 @@
     var rx = (e.clientX - rect.left) / rect.width;
     var ry = (e.clientY - rect.top) / rect.height;
     if (rx < 0 || rx > 1 || ry < 0 || ry > 1) return;
+    // تركيز حقل الشريط السفلي فوراً داخل معالج اللمس نفسه وقبل
+    // أي طلب: أندرويد لا يفتح لوحة المفاتيح لتركيز يأتي بعد رد
+    // الخادم لأن إيماءة المستخدم تكون قد فاتت. إن لم تكن النقرة
+    // على حقل كتابة أغلقنا اللوحة عند وصول الرد.
+    ownerLive.pendingTap = true;
+    var cmdInput = $('ownerCmdInput');
+    cmdInput.placeholder = '✍️ اكتب هنا ثم ▶';
+    try { cmdInput.focus(); } catch (err) { /* اللوحة تفتح باللمس التالي */ }
+    ownerLiveToast('اكتب الآن في الشريط السفلي ثم ▶');
     // إحداثيات مقاس هاتف مالك نفسه الذي يعرضه الخادم.
     ownerControl({
       kind: 'point',
@@ -1468,6 +1493,9 @@
       y: Math.round(ry * (ownerLive.viewH - 1)),
       vw: ownerLive.viewW, vh: ownerLive.viewH,
     });
+    // بدء الرؤية الحية قد يستبدل كائن ownerLive: أعد العلم على
+    // الكائن الحالي حتى تُعامل الكتابة قبل الرد كتابةً في الحقل.
+    ownerLive.pendingTap = true;
   }
   $('ownerLiveImg').addEventListener('pointerup', ownerPointerEnd);
   $('ownerLiveImg').addEventListener('pointercancel', function () { ownerPointer = null; });
@@ -1485,9 +1513,11 @@
     }
     $('ownerCmdInput').value = '';
     ownerControl({ kind: 'type', text: text });
+    try { $('ownerCmdInput').focus(); } catch (e) {} // تبقى اللوحة مفتوحة
   });
   $('ownerControlBackBtn').addEventListener('click', function () {
     ownerControl({ kind: 'key', key: 'Backspace' });
+    try { $('ownerCmdInput').focus(); } catch (e) {} // تبقى اللوحة مفتوحة
   });
   function ownerExitFull() {
     if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(function () {});
@@ -1504,10 +1534,13 @@
   function ownerCmdSend() {
     var text = $('ownerCmdInput').value.trim();
     if (!text) { ownerLiveToast('اكتب أولاً'); return; }
-    if (ownerLive.focusedField) {
-      // كتابة مباشرة في الحقل المنقور (اسم مستخدم مثلاً)، لا أمر دردشة.
+    if (ownerLive.focusedField || ownerLive.pendingTap) {
+      // كتابة مباشرة في الحقل المنقور (اسم مستخدم مثلاً)، لا أمر
+      // دردشة — حتى لو أرسل مالك قبل وصول رد النقرة، فتنضم
+      // الكتابة لطابور اللمسات وتُنفَّذ بعد تركيز الحقل نفسه.
       $('ownerCmdInput').value = '';
       ownerControl({ kind: 'type', text: text });
+      try { $('ownerCmdInput').focus(); } catch (e) {} // تبقى اللوحة، والنص مُسح
       return;
     }
     if (ownerBusy) { ownerLiveToast('مشغول… انتظر ثواني'); return; }
@@ -1525,7 +1558,7 @@
     ownerStopLiveTimer();
     if (id) ownerLiveAck(id);
     ownerResetLiveUi();
-    ownerLive = { id: null, cursor: 0, timer: null, frames: [], polling: false, shownImage: null, panX: 0, viewW: 390, viewH: 844, focusedField: null };
+    ownerLive = { id: null, cursor: 0, timer: null, frames: [], polling: false, shownImage: null, panX: 0, viewW: 390, viewH: 844, focusedField: null, pendingTap: false };
     ownerHistory = [];
     ownerApprovalToken = null;
     ownerHideTakeover();
@@ -1542,8 +1575,10 @@
     $('takeoverPassword').value = '';
     $('takeoverStatus').textContent = '';
     $('takeoverOverlay').classList.remove('hidden');
-    ownerSetFocusedField(null);
-    setTimeout(function () { try { $('takeoverPassword').focus(); } catch (e) {} }, 80);
+    ownerSetFocusedField(null, true);
+    // تركيز متزامن واللوحة مفتوحة أصلاً من نقرة مالك: تنتقل
+    // اللوحة لحقل كلمة السر دون إغلاق، بدل تركيز مؤجل لا يفتحها.
+    try { $('takeoverPassword').focus(); } catch (e) {}
   }
   function ownerHideTakeover() {
     ownerTakeoverToken = null;
@@ -1691,7 +1726,7 @@
         if (r.body && r.body.ok) {
           if (r.body.clearBrowserMemory) ownerClearBrowserUi();
           ownerApprovalToken = r.body.approvalToken || null;
-          ownerSetFocusedField(r.body.focused || null);
+          ownerSetFocusedField(r.body.focused || null, Boolean(r.body.takeoverToken));
           if (r.body.takeoverToken) ownerShowTakeover(r.body.takeoverToken, r.body.takeoverLabel);
           ownerAddMsg('assistant', r.body.reply, r.body.image, r.body.imageSensitive);
           ownerHistory.push({ role: 'user', content: text || 'حلّل هذا الملف' });

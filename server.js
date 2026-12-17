@@ -4222,13 +4222,33 @@ function hbLabelMatches(a, b) {
    يرجع { ok } أو { needsApproval, label } أو { error, message }.
    أثناء إعادة التنفيذ (replay) أي زر حساس غير موافَق عليه يوقف
    كل شيء: تغيّر ترقيم الصفحة لا يجب أن يحوّل نقرة عادية إلى إرسال. */
+/* الحقل النصي المركّز الآن في الصفحة إن وُجد، لإخبار الواجهة أن
+   الكتابة في الشريط السفلي ما تزال لهذا الحقل بعد حذف/تمرير. */
+async function hbFocusedTextField(page) {
+  return page.evaluate(() => {
+    const el = document.activeElement;
+    if (!el || el === document.body) return null;
+    const type = (el.getAttribute && el.getAttribute('type') || '').toLowerCase();
+    const editable = Boolean(el.isContentEditable) || el.tagName === 'TEXTAREA'
+      || (el.tagName === 'INPUT'
+        && !['password', 'checkbox', 'radio', 'file', 'submit', 'button', 'image', 'hidden', 'reset'].includes(type));
+    if (!editable) return null;
+    const clean = (t) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+    return {
+      kind: 'text',
+      label: clean(el.getAttribute && (el.getAttribute('aria-label') || el.placeholder || el.name) || '') || 'الحقل',
+      index: Number(el.getAttribute && el.getAttribute('data-mkk-i')) || 0,
+    };
+  }).catch(() => null);
+}
+
 async function hbPerform(page, action, fast) {
   await hbAssignNumbers(page);
   if (action.type === 'scroll') {
     const dy = Math.max(-8000, Math.min(8000, Number(action.dy) || 0));
     await page.evaluate((d) => window.scrollBy(0, d), dy).catch(() => {});
     await hbSleep(fast ? 120 : 350);
-    return { ok: true, label: 'تمرير' };
+    return { ok: true, label: 'تمرير', focused: await hbFocusedTextField(page) };
   }
   if (action.type === 'key') {
     // مفاتيح تحرير/تنقّل فقط من قائمة بيضاء: لا Enter أبداً حتى لا
@@ -4238,7 +4258,7 @@ async function hbPerform(page, action, fast) {
     if (!key) return { error: 'bad_key', message: 'هذا المفتاح غير مسموح في التحكم المباشر يا مالك.' };
     await page.keyboard.press(key).catch(() => {});
     await hbSleep(fast ? 80 : 200);
-    return { ok: true, label: key };
+    return { ok: true, label: key, focused: await hbFocusedTextField(page) };
   }
   if (action.type === 'type') {
     const focused = await page.evaluate(() => {
@@ -5180,7 +5200,15 @@ function hbRecordControlActions(executed) {
 }
 
 async function hiddenBrowserControl(input, ctx) {
-  if (input && input.view) ownerBrowser.view = hbNormalizeView(input.view);
+  if (input && input.view) {
+    const v = hbNormalizeView(input.view);
+    // فتح لوحة مفاتيح هاتف مالك يقلّص مسرح الشاشة فيصغر الارتفاع
+    // المُرسل: لا نصغّر عرض الخادم أثناء الجلسة حتى لا تتحرك
+    // الحقول وتختل إحداثيات النقر وإعادة الخطوات.
+    if (ownerBrowser.view && v.width === ownerBrowser.view.width
+      && v.height < ownerBrowser.view.height) v.height = ownerBrowser.view.height;
+    ownerBrowser.view = v;
+  }
   const sessionId = ctx && ctx.sessionId ? String(ctx.sessionId) : null;
   const hostOf = (u) => { try { return new URL(u).hostname; } catch (e) { return null; } };
   // لمسة واحدة كما قبل، أو دفعة لمسات جمعتها الواجهة أثناء انشغال
