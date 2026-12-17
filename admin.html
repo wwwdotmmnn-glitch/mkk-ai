@@ -138,7 +138,7 @@
           <div id="ownerLiveStep" class="owner-live-toast">جارٍ الفتح…</div>
         </div>
         <div class="owner-live-bar">
-          <input id="ownerCmdInput" placeholder="أمر… أو نص تكتبه في الصفحة" autocomplete="off">
+          <input id="ownerCmdInput" placeholder="أمر… أو انقر حقلاً في الصفحة للكتابة فيه" autocomplete="off">
           <button id="ownerControlBackBtn" class="ghost" type="button" title="حذف حرف" aria-label="حذف حرف">⌫</button>
           <button id="ownerControlTypeBtn" class="ghost" type="button" title="اكتب في الصفحة" aria-label="اكتب في الصفحة">⌨️</button>
           <button id="ownerCmdSendBtn" class="primary" style="width:auto" type="button" title="تنفيذ الأمر" aria-label="تنفيذ الأمر">▶</button>
@@ -1107,7 +1107,7 @@
   var ownerApprovalToken = null; // ذاكرة الصفحة فقط: لا يُحفظ ولا يدخل السجل
   var ownerTakeoverToken = null; // رمز نافذة أخذ التحكم: ذاكرة الصفحة فقط
   // ---- المتصفح الخفي كالمتصفح الحي: أحدث شاشة تملأ العرض كاملاً ----
-  var ownerLive = { id: null, cursor: 0, timer: null, frames: [], polling: false, shownImage: null, panX: 0 };
+  var ownerLive = { id: null, cursor: 0, timer: null, frames: [], polling: false, shownImage: null, panX: 0, viewW: 390, viewH: 844, focusedField: null };
   // طابور لمسات التحكم: ذاكرة الصفحة فقط، لا يُحفظ أبداً. اللمسات
   // أثناء انشغال تشغيلة تُجمع وتُدمج في الدفعة التالية.
   var ownerControlQueue = [];
@@ -1138,13 +1138,13 @@
     var img = $('ownerLiveImg');
     var stage = $('ownerLiveStage');
     if (!img.naturalWidth || !img.naturalHeight || !stage.clientWidth || !stage.clientHeight) return;
-    var scale = Math.max(stage.clientWidth / img.naturalWidth, stage.clientHeight / img.naturalHeight);
+    // الصفحة بمقاس هاتف مالك نفسه من الخادم: تُعرض كاملة بلا قصّ
+    // ولا تكبير، وتملأ المسرح طبيعياً كما أي متصفح حي.
+    var scale = Math.min(stage.clientWidth / img.naturalWidth, stage.clientHeight / img.naturalHeight);
     var w = img.naturalWidth * scale;
     var h = img.naturalHeight * scale;
-    var left = (stage.clientWidth - w) / 2 + ownerLive.panX;
-    if (w > stage.clientWidth) left = Math.max(stage.clientWidth - w, Math.min(0, left));
-    else left = (stage.clientWidth - w) / 2;
-    ownerLive.panX = left - (stage.clientWidth - w) / 2;
+    var left = (stage.clientWidth - w) / 2;
+    ownerLive.panX = 0;
     img.style.width = w + 'px';
     img.style.height = h + 'px';
     img.style.left = left + 'px';
@@ -1186,6 +1186,28 @@
   function ownerLiveAck(id) {
     api('/api/owner-browser-live?ack=1&liveId=' + encodeURIComponent(id)).catch(function () {});
   }
+  function ownerMeasureView() {
+    var stage = $('ownerLiveStage');
+    var w = stage && stage.clientWidth ? stage.clientWidth : window.innerWidth;
+    var h = stage && stage.clientHeight ? stage.clientHeight : Math.max(520, window.innerHeight - 56);
+    ownerLive.viewW = Math.max(320, Math.min(520, Math.round(w)));
+    ownerLive.viewH = Math.max(520, Math.min(1000, Math.round(h)));
+    return { w: ownerLive.viewW, h: ownerLive.viewH };
+  }
+  // نقر حقل نصي في الصفحة: الشريط السفلي يصير لوحة كتابة الحقل
+  // نفسه، وزر ▶ وEnter يكتبان فيه لا يرسلان أمر دردشة.
+  function ownerSetFocusedField(f) {
+    var input = $('ownerCmdInput');
+    if (f && f.kind === 'text') {
+      ownerLive.focusedField = f;
+      input.placeholder = '✍️ اكتب في «' + String(f.label || 'الحقل').slice(0, 40) + '» ثم ▶';
+      ownerLiveToast('اكتب الآن في الشريط السفلي ثم ▶');
+      setTimeout(function () { try { input.focus(); } catch (e) {} }, 60);
+    } else {
+      ownerLive.focusedField = null;
+      input.placeholder = 'أمر… أو انقر حقلاً في الصفحة للكتابة فيه';
+    }
+  }
   function ownerStartLive(preserve) {
     ownerStopLiveTimer();
     var id = (window.crypto && crypto.randomUUID)
@@ -1198,12 +1220,13 @@
       ownerLive.cursor = 0;
       ownerLiveRender();
     } else {
-      ownerLive = { id: id, cursor: 0, timer: null, frames: [], polling: false, shownImage: null, panX: 0 };
+      ownerLive = { id: id, cursor: 0, timer: null, frames: [], polling: false, shownImage: null, panX: 0, viewW: 390, viewH: 844, focusedField: null };
       $('ownerLiveImg').removeAttribute('src');
       $('ownerLiveImg').classList.add('hidden');
       ownerLiveToast('جارٍ الفتح…');
     }
     $('ownerLive').classList.remove('hidden');
+    ownerMeasureView();
     ownerLiveLayout();
     ownerLive.timer = setInterval(ownerLivePoll, 250);
     ownerLivePoll();
@@ -1260,7 +1283,7 @@
     ownerStopLiveTimer();
     if (id) ownerLiveAck(id);
     ownerResetLiveUi();
-    ownerLive = { id: null, cursor: 0, timer: null, frames: [], polling: false, shownImage: null, panX: 0 };
+    ownerLive = { id: null, cursor: 0, timer: null, frames: [], polling: false, shownImage: null, panX: 0, viewW: 390, viewH: 844, focusedField: null };
     $('ownerLiveImg').removeAttribute('src');
     $('ownerLive').classList.add('hidden');
   });
@@ -1302,8 +1325,8 @@
     ownerControlStatusText();
     var liveId = ownerStartLive(true);
     var payload = batch.length === 1
-      ? Object.assign({}, batch[0], { liveId: liveId })
-      : { kind: 'batch', actions: batch, liveId: liveId };
+      ? Object.assign({}, batch[0], { liveId: liveId, view: ownerMeasureView() })
+      : { kind: 'batch', actions: batch, liveId: liveId, view: ownerMeasureView() };
     var onlyScroll = batch.every(function (a) { return a.kind === 'scroll'; });
     api('/api/owner-browser-control', { method: 'POST', body: JSON.stringify(payload) }).then(function (r) {
       ownerFinishLive(liveId, r.body, onlyScroll ? 'تم التمرير' : 'اكتمل الأمر');
@@ -1326,6 +1349,7 @@
         } else {
           ownerAddMsg('assistant', r.body.reply, r.body.image, r.body.imageSensitive);
         }
+        ownerSetFocusedField(r.body.focused || null);
         if (r.body.takeoverToken) ownerShowTakeover(r.body.takeoverToken, r.body.takeoverLabel);
       } else {
         ownerControlQueue = [];
@@ -1411,15 +1435,14 @@
       // سحب أفقي يزيح العرض للجوانب المقصوصة، وعمودي يمرّر الصفحة.
       var rect0 = ownerLiveImageRect();
       var stage = $('ownerLiveStage');
-      ownerPointer.mode = (Math.abs(totalX) > Math.abs(totalY) * 1.2
-        && rect0 && rect0.width > stage.clientWidth + 2) ? 'pan' : 'scroll';
+      ownerPointer.mode = Math.abs(totalY) >= Math.abs(totalX) ? 'scroll' : null;
     }
     if (ownerPointer.mode === 'pan' && dxPx) {
       ownerLive.panX += dxPx;
       ownerLiveLayout();
     } else if (ownerPointer.mode === 'scroll' && dyPx) {
       var rect = ownerLiveImageRect();
-      var scaleY = rect && rect.height ? 700 / rect.height : 1;
+      var scaleY = rect && rect.height ? ownerLive.viewH / rect.height : 1;
       // سحب لأعلى يمرّر الصفحة لأسفل كما في الهاتف.
       ownerQueueScroll(-dyPx * scaleY);
       ownerShowTapMarker(e.clientX, e.clientY);
@@ -1438,20 +1461,28 @@
     var rx = (e.clientX - rect.left) / rect.width;
     var ry = (e.clientY - rect.top) / rect.height;
     if (rx < 0 || rx > 1 || ry < 0 || ry > 1) return;
-    // إحداثيات شاشة المتصفح الخفي الداخلية 1024×700.
-    ownerControl({ kind: 'point', x: Math.round(rx * 1023), y: Math.round(ry * 699) });
+    // إحداثيات مقاس هاتف مالك نفسه الذي يعرضه الخادم.
+    ownerControl({
+      kind: 'point',
+      x: Math.round(rx * (ownerLive.viewW - 1)),
+      y: Math.round(ry * (ownerLive.viewH - 1)),
+      vw: ownerLive.viewW, vh: ownerLive.viewH,
+    });
   }
   $('ownerLiveImg').addEventListener('pointerup', ownerPointerEnd);
   $('ownerLiveImg').addEventListener('pointercancel', function () { ownerPointer = null; });
   $('ownerLiveImg').addEventListener('wheel', function (e) {
     e.preventDefault();
     var rect = ownerLiveImageRect();
-    var scaleY = rect && rect.height ? 700 / rect.height : 1;
+    var scaleY = rect && rect.height ? ownerLive.viewH / rect.height : 1;
     ownerQueueScroll(e.deltaY * scaleY);
   }, { passive: false });
   $('ownerControlTypeBtn').addEventListener('click', function () {
     var text = $('ownerCmdInput').value;
-    if (!text.trim()) { ownerLiveToast('اكتب النص أولاً'); return; }
+    if (!text.trim()) {
+      if (ownerLive.focusedField) { $('ownerCmdInput').focus(); return; }
+      ownerLiveToast('انقر حقلاً في الصفحة أولاً ثم اكتب'); return;
+    }
     $('ownerCmdInput').value = '';
     ownerControl({ kind: 'type', text: text });
   });
@@ -1472,7 +1503,13 @@
   $('ownerLiveImg').addEventListener('load', ownerLiveLayout);
   function ownerCmdSend() {
     var text = $('ownerCmdInput').value.trim();
-    if (!text) { ownerLiveToast('اكتب أمرك أولاً'); return; }
+    if (!text) { ownerLiveToast('اكتب أولاً'); return; }
+    if (ownerLive.focusedField) {
+      // كتابة مباشرة في الحقل المنقور (اسم مستخدم مثلاً)، لا أمر دردشة.
+      $('ownerCmdInput').value = '';
+      ownerControl({ kind: 'type', text: text });
+      return;
+    }
     if (ownerBusy) { ownerLiveToast('مشغول… انتظر ثواني'); return; }
     $('ownerCmdInput').value = '';
     $('ownerInput').value = text;
@@ -1488,7 +1525,7 @@
     ownerStopLiveTimer();
     if (id) ownerLiveAck(id);
     ownerResetLiveUi();
-    ownerLive = { id: null, cursor: 0, timer: null, frames: [], polling: false, shownImage: null, panX: 0 };
+    ownerLive = { id: null, cursor: 0, timer: null, frames: [], polling: false, shownImage: null, panX: 0, viewW: 390, viewH: 844, focusedField: null };
     ownerHistory = [];
     ownerApprovalToken = null;
     ownerHideTakeover();
@@ -1505,7 +1542,8 @@
     $('takeoverPassword').value = '';
     $('takeoverStatus').textContent = '';
     $('takeoverOverlay').classList.remove('hidden');
-    $('takeoverPassword').focus();
+    ownerSetFocusedField(null);
+    setTimeout(function () { try { $('takeoverPassword').focus(); } catch (e) {} }, 80);
   }
   function ownerHideTakeover() {
     ownerTakeoverToken = null;
@@ -1531,7 +1569,7 @@
     var liveId = ownerStartLive(ownerLive.frames.length > 0);
     api('/api/owner-browser-takeover', {
       method: 'POST',
-      body: JSON.stringify({ takeoverToken: token, password: secret, liveId: liveId })
+      body: JSON.stringify({ takeoverToken: token, password: secret, liveId: liveId, view: ownerMeasureView() })
     }).then(function (r) {
       ownerFinishLive(liveId, r.body, 'اكتمل الأمر');
       secret = '';
@@ -1639,7 +1677,7 @@
     var liveId = (!ownerAttachment && ownerIsBrowserCommand(text))
       ? ownerStartLive(ownerLive.frames.length > 0) : null;
     if (liveId) ownerLiveToast('جارٍ التنفيذ…');
-    if (liveId) payload.liveId = liveId;
+    if (liveId) { payload.liveId = liveId; payload.view = ownerMeasureView(); }
     api('/api/owner-chat', { method: 'POST', body: JSON.stringify(payload) })
       .then(function (r) {
         if (liveId || (r.body && r.body.tool === 'hidden-browser')) {
@@ -1653,6 +1691,7 @@
         if (r.body && r.body.ok) {
           if (r.body.clearBrowserMemory) ownerClearBrowserUi();
           ownerApprovalToken = r.body.approvalToken || null;
+          ownerSetFocusedField(r.body.focused || null);
           if (r.body.takeoverToken) ownerShowTakeover(r.body.takeoverToken, r.body.takeoverLabel);
           ownerAddMsg('assistant', r.body.reply, r.body.image, r.body.imageSensitive);
           ownerHistory.push({ role: 'user', content: text || 'حلّل هذا الملف' });
