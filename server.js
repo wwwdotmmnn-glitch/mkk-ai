@@ -2086,7 +2086,11 @@ async function validateBrowseUrl(raw) {
   let addrs;
   try { addrs = await dns.lookup(host, { all: true }); } catch (e) { return { error: 'dns_failed' }; }
   if (!addrs.length || addrs.some((a) => isPrivateIp(a.address))) return { error: 'blocked_url' };
-  return { url, address: addrs[0].address, family: addrs[0].family };
+  // تفضيل IPv4 للاتصال المثبت: بيئة Vercel قد لا تملك خروج IPv6،
+  // فأخذ أول عنوان كما هو (وقد يكون IPv6) يفشل الاتصال كله ويظهر
+  // كأنه حظر من الموقع. فحص الخاص يبقى على كل العناوين كما هو.
+  const chosen = addrs.find((a) => a.family === 4) || addrs[0];
+  return { url, address: chosen.address, family: chosen.family };
 }
 
 function decodeHtmlEntities(s) {
@@ -4613,12 +4617,24 @@ async function hiddenBrowserCommand(message, ctx) {
     }
   } catch (e) {
     const raw = String((e && e.message) || e);
-    hbAudit(sessionId, 'command', hostOf(ownerBrowser.url), 'error');
+    // رمز خطأ Chromium وحده في التدقيق (بلا رابط ولا قيم) حتى يُعرف
+    // السبب الحقيقي بدل «error» العامة.
+    const code = (raw.match(/net::(ERR_[A-Z_]+)/) || [])[1] || 'error';
+    hbAudit(sessionId, 'command', hostOf(ownerBrowser.url), code.toLowerCase().slice(0, 32));
     if (/Cannot find module|executable|Failed to launch|ENOENT/i.test(raw)) {
       return { reply: 'تعذّر تشغيل Chromium داخل الموقع الآن يا مالك، فالمتصفح الخفي غير متاح في هذه النسخة. باقي الموقع يعمل عادياً، وأخبر Muse ليفحص حزمة المتصفح عند النشر.' };
     }
     if (/timeout|Timeout/i.test(raw)) {
       return { reply: 'تأخرت الصفحة كثيراً ولم تفتح بالمتصفح الخفي يا مالك. جرّب مجدداً بعد قليل أو أعطني رابطاً أخف.' };
+    }
+    if (/ERR_(TUNNEL_CONNECTION_FAILED|PROXY_CONNECTION_FAILED|CONNECTION_REFUSED|CONNECTION_RESET|CONNECTION_CLOSED|CONNECTION_TIMED_OUT|NAME_NOT_RESOLVED|ADDRESS_UNREACHABLE|NETWORK_CHANGED|INTERNET_DISCONNECTED)/.test(raw)) {
+      return { reply: 'تعذّر الاتصال بالموقع من خادم المتصفح الخفي الآن يا مالك، وهذا فشل اتصال عندنا لا حظر من الموقع بالضرورة. أعد المحاولة بعد قليل، وإن تكرر مع كل المواقع فأخبر Muse.' };
+    }
+    if (/ERR_BLOCKED_BY_CLIENT/.test(raw)) {
+      return { reply: 'حماية المتصفح الخفي نفسها أوقفت هذا الطلب يا مالك (عنوان أو طلب فرعي غير مسموح)، فلم يصل إلى الموقع أصلاً. جرّب رابط الصفحة الرئيسي مباشرة.' };
+    }
+    if (/ERR_CERT_|ERR_SSL_/.test(raw)) {
+      return { reply: 'شهادة أمان هذا الموقع لم تُقبل في المتصفح الخفي يا مالك، فتوقفت حمايةً لك. افتحه بنفسك في متصفحك إن وثقت به.' };
     }
     return { reply: 'تعذّر فتح الصفحة بالمتصفح الخفي الآن يا مالك، فقد يحجب الموقع المتصفحات الآلية أو يطلب تحققاً بشرياً لا أتجاوزه. جرّب رابطاً آخر أو أعد المحاولة بعد قليل.' };
   } finally {
