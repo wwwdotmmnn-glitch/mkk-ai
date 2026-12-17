@@ -4404,7 +4404,10 @@ async function hiddenBrowserCommand(message, ctx) {
   const close = /^(?:أغلق|اغلق|سكر|سكّر)\s+(?:المتصفح|المتصفح الخفي)/.test(m);
   const shot = /^(?:لقطة شاشة|صوّر الشاشة|صور الشاشة|screenshot)/i.test(m);
   const read = /^(?:اقرأ الصفحة|اقرا الصفحة|شو في الصفحة|ماذا في الصفحة)/.test(m);
-  const auditCmd = /^(?:سجل المتصفح|سجل التدقيق|تدقيق المتصفح)/.test(m);
+  // أمر السجل متسامح: علامات اقتباس أو كلمة مثل «اعرض» قبله لا تجعله
+  // يسقط إلى النموذج فيخترع رداً بدل سجل التدقيق الحقيقي.
+  const auditCmd = /(?:سجل المتصفح|سجل التدقيق|تدقيق المتصفح|سجل المتصفح الخفي)/.test(m)
+    && m.length <= 60 && !extractBrowseUrls(m).length;
   if (!wantsOpen && !clickM && !fillM && !approve && !close && !shot && !read && !auditCmd) return null;
 
   const sessionId = ctx && ctx.sessionId ? String(ctx.sessionId) : null;
@@ -4622,13 +4625,13 @@ async function hiddenBrowserCommand(message, ctx) {
     const code = (raw.match(/net::(ERR_[A-Z_]+)/) || [])[1] || 'error';
     hbAudit(sessionId, 'command', hostOf(ownerBrowser.url), code.toLowerCase().slice(0, 32));
     if (/Cannot find module|executable|Failed to launch|ENOENT/i.test(raw)) {
-      return { reply: 'تعذّر تشغيل Chromium داخل الموقع الآن يا مالك، فالمتصفح الخفي غير متاح في هذه النسخة. باقي الموقع يعمل عادياً، وأخبر Muse ليفحص حزمة المتصفح عند النشر.' };
+      return { reply: 'تعذّر تشغيل المتصفح الخفي داخل الموقع الآن يا مالك، فهو غير متاح في هذه النسخة. باقي الموقع يعمل عادياً، وهذا خطأ تقني في حزمة المتصفح يحتاج إصلاحاً في الكود.' };
     }
     if (/timeout|Timeout/i.test(raw)) {
       return { reply: 'تأخرت الصفحة كثيراً ولم تفتح بالمتصفح الخفي يا مالك. جرّب مجدداً بعد قليل أو أعطني رابطاً أخف.' };
     }
     if (/ERR_(TUNNEL_CONNECTION_FAILED|PROXY_CONNECTION_FAILED|CONNECTION_REFUSED|CONNECTION_RESET|CONNECTION_CLOSED|CONNECTION_TIMED_OUT|NAME_NOT_RESOLVED|ADDRESS_UNREACHABLE|NETWORK_CHANGED|INTERNET_DISCONNECTED)/.test(raw)) {
-      return { reply: 'تعذّر الاتصال بالموقع من خادم المتصفح الخفي الآن يا مالك، وهذا فشل اتصال عندنا لا حظر من الموقع بالضرورة. أعد المحاولة بعد قليل، وإن تكرر مع كل المواقع فأخبر Muse.' };
+      return { reply: 'تعذّر الاتصال بالموقع من خادم المتصفح الخفي الآن يا مالك، وهذا فشل اتصال عندنا لا حظر من الموقع بالضرورة. أعد المحاولة بعد قليل، واكتب «سجل المتصفح» لترى رمز الخطأ الدقيق.' };
     }
     if (/ERR_BLOCKED_BY_CLIENT/.test(raw)) {
       return { reply: 'حماية المتصفح الخفي نفسها أوقفت هذا الطلب يا مالك (عنوان أو طلب فرعي غير مسموح)، فلم يصل إلى الموقع أصلاً. جرّب رابط الصفحة الرئيسي مباشرة.' };
@@ -4636,7 +4639,7 @@ async function hiddenBrowserCommand(message, ctx) {
     if (/ERR_CERT_|ERR_SSL_/.test(raw)) {
       return { reply: 'شهادة أمان هذا الموقع لم تُقبل في المتصفح الخفي يا مالك، فتوقفت حمايةً لك. افتحه بنفسك في متصفحك إن وثقت به.' };
     }
-    return { reply: 'تعذّر فتح الصفحة بالمتصفح الخفي الآن يا مالك، فقد يحجب الموقع المتصفحات الآلية أو يطلب تحققاً بشرياً لا أتجاوزه. جرّب رابطاً آخر أو أعد المحاولة بعد قليل.' };
+    return { reply: 'تعذّر فتح الصفحة بالمتصفح الخفي الآن يا مالك لسبب تقني غير مؤكد، ولا أجزم أن الموقع حجبنا. اكتب «سجل المتصفح» لترى رمز الخطأ الدقيق، أو أعد المحاولة بعد قليل.' };
   } finally {
     hbBusy = false;
   }
