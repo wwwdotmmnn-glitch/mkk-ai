@@ -26,6 +26,8 @@
 - `POST /api/chat` — `{ message, history?, conversationId?, visitorName? }` — يعيد `{ reply, preset, conversationId, saved }`. يجيب فوراً عن «من أنت؟» بإجابة مالك الجاهزة، ويحفظ التبادل في Supabase (محاولة لا تُفشل الدردشة إن لم يتوفر الحفظ).
 - `POST /api/voice` — `{ text }` — يعيد ملفاً صوتياً `audio/mpeg` بصوت مالك المستنسخ عبر ElevenLabs من الخادم فقط. حد أقصى 10 طلبات في الدقيقة لكل زائر. إن لم تكن مفاتيح ElevenLabs مضبوطة يعيد خطأ 503 واضحاً، ويستخدم المتصفح صوت الجهاز بديلاً.
 - `POST /api/visits` — `{ conversationId?, visitorName?, messages: [{role, content}] }` — حفظ صريح لمحادثة زائر في Supabase.
+- `POST /api/chat` مع `file: { name, mimeType, data }` — تحليل ملف الزائر (PDF، Word، Excel، PowerPoint، OpenDocument، نص/CSV/JSON، صورة، صوت، فيديو قصير؛ حتى ~3MB) عبر Gemini في الطلب نفسه، بالعربية أو الهولندية. الملف لا يُحفظ في قاعدة البيانات أبداً؛ يظهر في سجل المحادثة اسمه وسؤال الزائر فقط. مفتاح الإيقاف `fileAnalysisEnabled` في لوحة مالك.
+- `POST /api/generate-image` — `{ prompt, lang? }` — توليد صورة مجاني: Cloudflare Workers AI إن وُجد `CLOUDFLARE_ACCOUNT_ID` و`CLOUDFLARE_API_TOKEN`، وإلا Pollinations Classic بلا حساب ولا مفتاح (صورة كل ~45 ثانية لكل عنوان خادم، وعليها شعار صغير، والوصف يذهب إلى خدمتهم). مفتاح الإيقاف `imageGenEnabled` في لوحة مالك.
 
 المتصفح لا يتصل بـ ElevenLabs ولا بـ Supabase مباشرة أبداً — فقط بمسارات `/api/*` في هذا الخادم.
 

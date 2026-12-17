@@ -63,6 +63,8 @@
     background: rgba(255,255,255,.07); border: 1px solid rgba(103,232,249,.45); border-radius: 18px; }
   #imagePreview.open { display: flex; }
   #imagePreview img { width: 54px; height: 54px; object-fit: cover; border-radius: 12px; }
+  #imagePreviewIcon { display: none; font-size: 34px; line-height: 1; }
+  .msg .sent-file { display: block; font-weight: 700; margin-bottom: 6px; word-break: break-all; }
   #imagePreview span { flex: 1; color: #d9d4ff; font-size: 14.5px; }
   #removeImageBtn { border: none; background: rgba(239,68,68,.2); color: #fecaca; border-radius: 999px;
     padding: 8px 14px; font: inherit; font-weight: 700; cursor: pointer; }
@@ -138,12 +140,13 @@
 
   <div id="imagePreview">
     <img id="imagePreviewImg" alt="" />
-    <span id="imagePreviewText">صورة جاهزة للتحليل — اكتب سؤالك عنها أو أرسلها مباشرة</span>
+    <span id="imagePreviewIcon">📎</span>
+    <span id="imagePreviewText">ملف جاهز للتحليل — اكتب سؤالك عنه أو أرسله مباشرة</span>
     <button id="removeImageBtn" type="button">إزالة</button>
   </div>
   <form class="composer" id="composer">
-    <button class="attach-btn" id="attachBtn" type="button" aria-label="إرفاق صورة لتحليلها">📷</button>
-    <input id="imageInput" type="file" accept="image/*" hidden />
+    <button class="attach-btn" id="attachBtn" type="button" aria-label="إرفاق صورة أو ملف لتحليله">📎</button>
+    <input id="imageInput" type="file" accept="image/*,.pdf,.docx,.doc,.pptx,.ppt,.xlsx,.xls,.odt,.odp,.ods,.rtf,.txt,.md,.csv,.json,.html,.htm,.xml,audio/*,video/mp4,video/webm,video/quicktime" hidden />
     <input id="input" type="text" placeholder="اكتب رسالتك إلى mkk Ai…" autocomplete="off" />
     <button id="sendBtn" type="submit">إرسال</button>
   </form>
@@ -239,7 +242,9 @@
     funnyLineAr: 'العفو منك يا أخي، هذا كلام كثير، تعبت من الكلام! شرحت لك هذا الشيء، والباقي اقرأه أنت شوي، لأنك بتتعبني.',
     funnyLineNl: 'Sorry hoor, dit is wel heel veel tekst, ik ben moe van het praten! Ik heb je dit uitgelegd, lees de rest zelf even, want je maakt me moe.',
     historyMessages: 10,
-    fillerEnabled: true
+    fillerEnabled: true,
+    fileAnalysisEnabled: true,
+    imageGenEnabled: true
   };
   var elevenLabsReady = false;
   var voiceReady = false;
@@ -271,8 +276,13 @@
       noServerChat: 'عذراً، تعذّر الوصول إلى الخادم. تحقق من اتصالك ثم جرّب مجدداً.',
       unsupported: 'متصفحك لا يدعم التعرّف على الصوت المباشر. يمكنك استخدام الدردشة النصية، أو جرّب متصفح Chrome على الحاسوب أو الهاتف.',
       holding: 'أنا معك، لحظة واحدة من فضلك.', orbLabel: 'المقاطعة والتحدث',
-      attach: 'إرفاق صورة لتحليلها', imageReady: 'صورة جاهزة للتحليل — اكتب سؤالك عنها أو أرسلها مباشرة',
-      removeImage: 'إزالة', analyzeDefault: 'حلّل هذه الصورة واشرح لي ما فيها.', imageSent: '📷 صورة',
+      attach: 'إرفاق صورة أو ملف لتحليله', imageReady: 'صورة جاهزة للتحليل — اكتب سؤالك عنها أو أرسلها مباشرة',
+      fileReady: 'جاهز للتحليل — اكتب سؤالك عنه أو أرسله مباشرة',
+      removeImage: 'إزالة', analyzeDefault: 'حلّل هذه الصورة واشرح لي ما فيها.',
+      analyzeFileDefault: 'اقرأ هذا الملف ولخّص لي أهم ما فيه.', imageSent: '📷 صورة',
+      fileTooLarge: 'الملف كبير جداً. اختر ملفاً حتى 3 ميغابايت.',
+      fileUnsupported: 'لا أستطيع قراءة هذا النوع. اختر PDF أو Word أو Excel أو PowerPoint أو نصاً أو CSV أو صورة أو صوتاً أو فيديو قصيراً.',
+      fileReadFail: 'تعذّرت قراءة الملف. جرّب ملفاً آخر.',
       drawing: '🎨 أرسم لك الآن…', drawn: 'تفضّل، هذه صورتك 🎨', drawFail: 'عذراً، تعذّر توليد الصورة الآن. جرّب مجدداً بعد قليل.', download: 'تنزيل الصورة'
     },
     'nl-NL': {
@@ -291,8 +301,13 @@
       noServerChat: 'Sorry, de server is niet bereikbaar. Controleer je verbinding en probeer opnieuw.',
       unsupported: 'Je browser ondersteunt geen directe spraakherkenning. Gebruik de tekstchat, of probeer Chrome op computer of telefoon.',
       holding: 'Een momentje alstublieft.', orbLabel: 'Onderbreken en spreken',
-      attach: 'Foto bijvoegen om te analyseren', imageReady: 'Foto klaar om te analyseren — schrijf je vraag erover of verstuur direct',
-      removeImage: 'Verwijderen', analyzeDefault: 'Analyseer deze foto en leg uit wat erop staat.', imageSent: '📷 Foto',
+      attach: 'Foto of bestand bijvoegen om te analyseren', imageReady: 'Foto klaar om te analyseren — schrijf je vraag erover of verstuur direct',
+      fileReady: 'klaar om te analyseren — schrijf je vraag erover of verstuur direct',
+      removeImage: 'Verwijderen', analyzeDefault: 'Analyseer deze foto en leg uit wat erop staat.',
+      analyzeFileDefault: 'Lees dit bestand en vat het belangrijkste voor me samen.', imageSent: '📷 Foto',
+      fileTooLarge: 'Het bestand is te groot. Kies een bestand tot 3 MB.',
+      fileUnsupported: 'Dit bestandstype kan ik niet lezen. Kies PDF, Word, Excel, PowerPoint, tekst, CSV, een foto, audio of korte video.',
+      fileReadFail: 'Het bestand kon niet worden gelezen. Probeer een ander bestand.',
       drawing: '🎨 Ik teken nu voor je…', drawn: 'Alsjeblieft, hier is je afbeelding 🎨', drawFail: 'Sorry, de afbeelding maken lukte nu niet. Probeer het straks opnieuw.', download: 'Afbeelding downloaden'
     }
   };
@@ -326,7 +341,9 @@
     document.getElementById('muteBtn').textContent = (typeof muted !== 'undefined' && muted) ? T('unmute') : T('mute');
     document.getElementById('orbBtn').setAttribute('aria-label', T('orbLabel'));
     document.getElementById('attachBtn').setAttribute('aria-label', T('attach'));
-    document.getElementById('imagePreviewText').textContent = T('imageReady');
+    document.getElementById('imagePreviewText').textContent =
+      (typeof pendingAttachment !== 'undefined' && pendingAttachment && !pendingAttachment.preview)
+        ? pendingAttachment.name + ' — ' + T('fileReady') : T('imageReady');
     document.getElementById('removeImageBtn').textContent = T('removeImage');
     if (typeof welcomeBubble !== 'undefined' && welcomeBubble && history.length === 0) {
       welcomeBubble.querySelector('span').textContent = T('welcome');
@@ -398,6 +415,7 @@
       document.title = d.assistantName + ' — دردشة ذكاء اصطناعي';
     }
     applyLanguage();
+    if (d.fileAnalysisEnabled === false) document.getElementById('attachBtn').style.display = 'none';
     // لغة الصوت الافتراضية من لوحة مالك، ما لم يكن الزائر اختار بنفسه أصلاً.
     // اللغة الافتراضية عربية دائماً كما طلب مالك، والزائر يبدّلها مرة واحدة.
     updateVoiceReady();
@@ -417,24 +435,34 @@
 
   function sendMessage(text) {
     var message = (text || input.value || '').trim();
-    var imageToSend = pendingImage;
-    if (!message && imageToSend) message = T('analyzeDefault');
+    var attachmentToSend = pendingAttachment;
+    if (!message && attachmentToSend) {
+      message = attachmentToSend.preview ? T('analyzeDefault') : T('analyzeFileDefault');
+    }
     if (!message) return;
-    pendingImage = null;
+    pendingAttachment = null;
     imageInput.value = '';
     document.getElementById('imagePreview').classList.remove('open');
     input.value = '';
     addMessage('user', message);
-    if (imageToSend) {
+    if (attachmentToSend && attachmentToSend.preview) {
       var sentImg = document.createElement('img');
       sentImg.className = 'sent-image';
-      sentImg.src = imageToSend.preview;
+      sentImg.src = attachmentToSend.preview;
       messagesEl.lastChild.insertBefore(sentImg, messagesEl.lastChild.firstChild);
       messagesEl.scrollTop = messagesEl.scrollHeight;
+    } else if (attachmentToSend) {
+      var sentFile = document.createElement('span');
+      sentFile.className = 'sent-file';
+      sentFile.textContent = '📎 ' + attachmentToSend.name;
+      messagesEl.lastChild.insertBefore(sentFile, messagesEl.lastChild.firstChild);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
     }
-    history.push({ role: 'user', content: message });
+    // اسم الملف فقط يدخل السياق وسجل المحادثة؛ الملف نفسه لا يُحفظ أبداً.
+    var savedUserContent = attachmentToSend ? message + '\n📎 ' + attachmentToSend.name : message;
+    history.push({ role: 'user', content: savedUserContent });
     // توليد الصور: «ارسم…» أو «اصنع صورة…» يولّد صورة مجانية فوراً.
-    var drawMatch = !imageToSend && message.match(/^(?:ارسم|اصنع صورة|ولّد صورة|انشئ صورة|أنشئ صورة|teken|maak een afbeelding van|genereer een afbeelding van)\s*[:：]?\s*(.+)$/i);
+    var drawMatch = !attachmentToSend && message.match(/^(?:ارسم|اصنع صورة|ولّد صورة|انشئ صورة|أنشئ صورة|teken|maak een afbeelding van|genereer een afbeelding van)\s*[:：]?\s*(.+)$/i);
     if (drawMatch) {
       sendBtn.disabled = true;
       var drawing = document.createElement('div');
@@ -444,7 +472,7 @@
       messagesEl.scrollTop = messagesEl.scrollHeight;
       fetch('/api/generate-image', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: drawMatch[1] })
+        body: JSON.stringify({ prompt: drawMatch[1], lang: voiceLanguage })
       }).then(function (r) { return r.json(); }).then(function (d) {
         drawing.remove();
         if (d && d.ok && d.image) {
@@ -465,7 +493,8 @@
           history.push({ role: 'assistant', content: T('drawn') });
           saveVisit([{ role: 'user', content: message }, { role: 'assistant', content: '🎨 صورة مولّدة: ' + drawMatch[1] }]);
         } else {
-          addMessage('assistant', (d && d.error && d.error !== 'image_gen_not_configured' && d.error !== 'image_gen_disabled') ? d.error : T('drawFail'));
+          addMessage('assistant', (d && d.message) ? d.message
+            : ((d && d.error && d.error !== 'image_gen_not_configured' && d.error !== 'image_gen_disabled' && d.error !== 'image_gen_rate_limited') ? d.error : T('drawFail')));
         }
       }).catch(function () {
         drawing.remove();
@@ -482,7 +511,7 @@
     fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: message, history: history.slice(-pub.historyMessages), conversationId: conversationId, visitorName: visitorName, image: imageToSend ? { mimeType: imageToSend.mimeType, data: imageToSend.data } : undefined })
+      body: JSON.stringify({ message: message, history: history.slice(-pub.historyMessages), conversationId: conversationId, visitorName: visitorName, lang: voiceLanguage, file: attachmentToSend ? { name: attachmentToSend.name, mimeType: attachmentToSend.mimeType, data: attachmentToSend.data } : undefined })
     }).then(function (r) { return r.json(); }).then(function (d) {
       applySessionVoice(d);
       if (d && d.conversationId) conversationId = d.conversationId;
@@ -494,10 +523,10 @@
         return;
       }
       thinking.remove();
-      var reply = (d && d.reply) ? d.reply : T('noReply');
+      var reply = (d && d.reply) ? d.reply : ((d && d.error) ? d.error : T('noReply'));
       addMessage('assistant', reply);
       history.push({ role: 'assistant', content: reply });
-      if (d && d.saved === false) saveVisit([{ role: 'user', content: message }, { role: 'assistant', content: reply }]);
+      if (d && d.saved === false) saveVisit([{ role: 'user', content: savedUserContent }, { role: 'assistant', content: reply }]);
     }).catch(function () {
       thinking.remove();
       addMessage('assistant', T('noServerChat'));
@@ -506,37 +535,100 @@
 
   document.getElementById('composer').addEventListener('submit', function (e) { e.preventDefault(); sendMessage(); });
 
-  // تحليل الصور: زر كاميرا يفتح الكاميرا أو المعرض، تُضغط الصورة في
-  // المتصفح قبل الإرسال توفيراً للحصة، وتُرسل مع السؤال لتحليلها فقط.
-  var pendingImage = null;
+  // إرفاق صورة أو ملف لتحليله: الصور تُضغط في المتصفح قبل الإرسال،
+  // والملفات (PDF/Word/Excel/نص/صوت/فيديو قصير حتى 3MB) تُرسل كما هي
+  // مع السؤال لتحليلها في هذا الطلب فقط، ولا تُحفظ في قاعدة البيانات.
+  var pendingAttachment = null;
   var imageInput = document.getElementById('imageInput');
+  var ATTACH_EXTS = ['pdf','docx','doc','pptx','ppt','xlsx','xls','odt','odp','ods','rtf','txt','md','csv','json','html','htm','xml','jpg','jpeg','png','webp','gif','heic','heif','bmp','tif','tiff','mp3','wav','ogg','m4a','aac','flac','mp4','webm','mov','mpeg','mpg'];
   document.getElementById('attachBtn').addEventListener('click', function () { imageInput.click(); });
   document.getElementById('removeImageBtn').addEventListener('click', function () {
-    pendingImage = null;
+    pendingAttachment = null;
     imageInput.value = '';
     document.getElementById('imagePreview').classList.remove('open');
   });
+  function showAttachmentPreview() {
+    var img = document.getElementById('imagePreviewImg');
+    var icon = document.getElementById('imagePreviewIcon');
+    if (pendingAttachment && pendingAttachment.preview) {
+      img.src = pendingAttachment.preview;
+      img.style.display = '';
+      icon.style.display = 'none';
+      document.getElementById('imagePreviewText').textContent = T('imageReady');
+    } else if (pendingAttachment) {
+      img.removeAttribute('src');
+      img.style.display = 'none';
+      icon.style.display = 'block';
+      document.getElementById('imagePreviewText').textContent =
+        pendingAttachment.name + ' — ' + T('fileReady');
+    }
+    document.getElementById('imagePreview').classList.add('open');
+    input.focus();
+  }
   imageInput.addEventListener('change', function () {
     var file = imageInput.files && imageInput.files[0];
     if (!file) return;
-    var url = URL.createObjectURL(file);
-    var img = new Image();
-    img.onload = function () {
-      var max = 1024;
-      var scale = Math.min(1, max / Math.max(img.width, img.height));
-      var canvas = document.createElement('canvas');
-      canvas.width = Math.round(img.width * scale);
-      canvas.height = Math.round(img.height * scale);
-      canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-      var dataUrl = canvas.toDataURL('image/jpeg', 0.82);
-      pendingImage = { mimeType: 'image/jpeg', data: dataUrl.split(',')[1], preview: dataUrl };
-      document.getElementById('imagePreviewImg').src = dataUrl;
-      document.getElementById('imagePreview').classList.add('open');
-      URL.revokeObjectURL(url);
-      input.focus();
-    };
-    img.src = url;
+    var ext = (file.name.match(/\.([A-Za-z0-9]{1,8})$/) || [])[1];
+    ext = ext ? ext.toLowerCase() : '';
+    var isImage = file.type.indexOf('image/') === 0 || ['jpg','jpeg','png','webp','gif','heic','heif','bmp','tif','tiff'].indexOf(ext) !== -1;
+    if (ATTACH_EXTS.indexOf(ext) === -1 && !isImage && file.type.indexOf('audio/') !== 0 && file.type.indexOf('video/') !== 0) {
+      addMessage('assistant', T('fileUnsupported'));
+      imageInput.value = '';
+      return;
+    }
+    // الصور الكبيرة تُضغط هنا، أما بقية الملفات فحدها 3MB كما هي.
+    if (!isImage && file.size > 3 * 1024 * 1024) {
+      addMessage('assistant', T('fileTooLarge'));
+      imageInput.value = '';
+      return;
+    }
+    if (isImage && ext !== 'gif') {
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        var max = 1024;
+        var scale = Math.min(1, max / Math.max(img.width, img.height));
+        var canvas = document.createElement('canvas');
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        var dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        pendingAttachment = { name: file.name, mimeType: 'image/jpeg', data: dataUrl.split(',')[1], preview: dataUrl };
+        URL.revokeObjectURL(url);
+        showAttachmentPreview();
+      };
+      img.onerror = function () {
+        // صورة لا يعرضها المتصفح (HEIC مثلاً): تُرسل كما هي إن صغرت.
+        URL.revokeObjectURL(url);
+        readFileRaw(file);
+      };
+      img.src = url;
+      return;
+    }
+    readFileRaw(file);
   });
+  function readFileRaw(file) {
+    if (file.size > 3 * 1024 * 1024) {
+      addMessage('assistant', T('fileTooLarge'));
+      imageInput.value = '';
+      return;
+    }
+    var reader = new FileReader();
+    reader.onload = function () {
+      var result = String(reader.result || '');
+      var comma = result.indexOf(',');
+      if (comma === -1) { addMessage('assistant', T('fileReadFail')); return; }
+      pendingAttachment = {
+        name: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        data: result.slice(comma + 1),
+        preview: null
+      };
+      showAttachmentPreview();
+    };
+    reader.onerror = function () { addMessage('assistant', T('fileReadFail')); };
+    reader.readAsDataURL(file);
+  }
 
   // ---------------- الدردشة الصوتية ----------------
   var consentOverlay = document.getElementById('consentOverlay');
