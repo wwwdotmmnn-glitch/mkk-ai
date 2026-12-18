@@ -724,6 +724,29 @@
   }
   var recognition = null, muted = false, callSeconds = 0, timerId = null, speaking = false, processingVoice = false, listening = false, callActive = false, currentAudio = null;
 
+  // إبقاء الشاشة مضيئة ما دامت الدردشة الصوتية جارية، حتى لا تطفئ
+  // أثناء كلام طويل. المتصفح يحرّر القفل وحده عند إخفاء الصفحة،
+  // فيُعاد طلبه عند عودتها للواجهة (انظر visibilitychange في الأسفل)،
+  // ويُحرَّر عند إنهاء الدردشة. إن لم يدعمه المتصفح أو رُفض الطلب
+  // فالبديل صامت: تستمر الدردشة كما هي دون أي رسالة للزائر.
+  var wakeLock = null;
+  function requestWakeLock() {
+    if (!callActive || wakeLock || !('wakeLock' in navigator)) return;
+    try {
+      navigator.wakeLock.request('screen').then(function (lock) {
+        if (!callActive) { try { lock.release(); } catch (e) {} return; }
+        wakeLock = lock;
+        lock.addEventListener('release', function () { if (wakeLock === lock) wakeLock = null; });
+      }).catch(function () { /* بديل صامت */ });
+    } catch (e) { /* بديل صامت */ }
+  }
+  function releaseWakeLock() {
+    if (!wakeLock) return;
+    var lock = wakeLock;
+    wakeLock = null;
+    try { lock.release(); } catch (e) {}
+  }
+
   document.getElementById('voiceBtn').addEventListener('click', function () { consentOverlay.classList.add('open'); });
   document.getElementById('cancelCallBtn').addEventListener('click', function () { consentOverlay.classList.remove('open'); });
 
@@ -1111,6 +1134,7 @@
 
     callOverlay.classList.add('open');
     callActive = true;
+    requestWakeLock();
     transcriptEl.textContent = '';
     callSeconds = 0;
     callTimerEl.textContent = '00:00';
@@ -1145,6 +1169,7 @@
     // بعد الضغط، ثم أغلق الشاشة. كان صوت المساعد يستمر لأن ملف الصوت لم
     // يكن محفوظاً لإيقافه، وكان طلب الصوت الجاري يكمل تشغيله بعد الإنهاء.
     callActive = false;
+    releaseWakeLock();
     speakSeq++;
     stopFiller();
     if (currentAudio) { try { currentAudio.pause(); } catch (e) {} currentAudio = null; }
@@ -1264,7 +1289,7 @@
   setInterval(pollOwnerMessages, 2500);
   // عند عودة الصفحة للظهور: نبضة واستطلاع فوريان بدل انتظار الدورة التالية.
   document.addEventListener('visibilitychange', function () {
-    if (!document.hidden) { sendPresence(); pollOwnerMessages(); }
+    if (!document.hidden) { sendPresence(); pollOwnerMessages(); requestWakeLock(); }
   });
 })();
 </script>
