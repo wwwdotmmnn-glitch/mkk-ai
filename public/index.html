@@ -5,6 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>mkk Ai — دردشة ذكاء اصطناعي</title>
 <meta name="description" content="mkk Ai — مساعد ذكاء اصطناعي صممه مالك الخياط. دردشة عربية ودردشة صوتية." />
+<meta name="theme-color" content="#150a33" />
+<meta name="color-scheme" content="dark" />
+<meta property="og:type" content="website" />
+<meta property="og:title" content="mkk Ai — دردشة ذكاء اصطناعي" />
+<meta property="og:description" content="مساعد ذكاء اصطناعي صممه مالك الخياط. دردشة عربية ودردشة صوتية." />
+<meta property="og:url" content="https://mkk-ai.vercel.app/" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3CradialGradient id='g' cx='35%25' cy='30%25'%3E%3Cstop offset='0%25' stop-color='%23a5f3fc'/%3E%3Cstop offset='55%25' stop-color='%2322d3ee'/%3E%3Cstop offset='100%25' stop-color='%237c3aed'/%3E%3C/radialGradient%3E%3C/defs%3E%3Ccircle cx='32' cy='32' r='30' fill='url(%23g)'/%3E%3C/svg%3E" />
 <style>
   * { box-sizing: border-box; }
   html, body { height: 100%; overflow-x: hidden; max-width: 100%; }
@@ -52,7 +59,7 @@
     background: linear-gradient(90deg,#7c3aed,#db2777 55%,#f59e0b 130%);
     box-shadow: 0 12px 34px rgba(219,39,119,.45), inset 0 1px 0 rgba(255,255,255,.35); transition: transform .15s; }
   .voice-btn:active { transform: scale(.985); }
-  .composer { display: flex; gap: 10px; padding: 12px 18px 8px; width: 100%; }
+  .composer { display: flex; gap: 10px; padding: 12px 18px calc(8px + env(safe-area-inset-bottom, 0px)); width: 100%; }
   .composer input { flex: 1; min-width: 0; border: 1px solid rgba(167,139,250,.4); border-radius: 999px; padding: 15px 20px; font: inherit; font-size: 16.5px;
     background: rgba(255,255,255,.07); color: #fff; outline: none; }
   .composer input::placeholder { color: #9d97c4; }
@@ -147,7 +154,7 @@
   <form class="composer" id="composer">
     <button class="attach-btn" id="attachBtn" type="button" aria-label="إرفاق صورة أو ملف لتحليله">📎</button>
     <input id="imageInput" type="file" accept="image/*,.pdf,.docx,.doc,.pptx,.ppt,.xlsx,.xls,.odt,.odp,.ods,.rtf,.txt,.md,.csv,.json,.html,.htm,.xml,audio/*,video/mp4,video/webm,video/quicktime" hidden />
-    <input id="input" type="text" placeholder="اكتب رسالتك إلى mkk Ai…" autocomplete="off" />
+    <input id="input" type="text" placeholder="اكتب رسالتك إلى mkk Ai…" autocomplete="off" enterkeyhint="send" />
     <button id="sendBtn" type="submit">إرسال</button>
   </form>
   <p class="hint" id="hintText">اكتب سؤالك، أو اضغط «دردشة صوتية» وتحدث كأنك تتكلم مع شخص.</p>

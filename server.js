@@ -47,7 +47,7 @@ app.use((req, res, next) => {
   res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'self' https://mkk-hub.vercel.app; base-uri 'self'; form-action 'self'");
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'microphone=(self "https://mkk-hub.vercel.app"), camera=(self "https://mkk-hub.vercel.app"), geolocation=()');
+  res.setHeader('Permissions-Policy', 'microphone=(self "https://mkk-hub.vercel.app"), camera=(self "https://mkk-hub.vercel.app"), screen-wake-lock=(self "https://mkk-hub.vercel.app"), geolocation=()');
   next();
 });
 app.use(express.static(path.join(__dirname, 'public')));
