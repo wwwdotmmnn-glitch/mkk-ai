@@ -207,6 +207,48 @@
     visitorName = cleanVisitorName(e.data.name);
   });
   var history = [];
+  // لهجة المحادثة الثابتة: طلب الزائر الصريح يطبق فوراً ويستمر حتى
+  // يطلب تغييره، والاكتشاف التلقائي يثبت بعد أول رد بالفصحى. الحالة
+  // ترسل مع كل رسالة ويعيدها الخادم محدثة في كل رد.
+  var currentDialect = null;
+  var currentDialectExplicit = false;
+  var DIALECT_LOCALES = { fusha: 'ar-SA', shami: 'ar-SY', yemeni: 'ar-YE', egyptian: 'ar-EG', moroccan: 'ar-MA', gulf: 'ar-SA', iraqi: 'ar-IQ' };
+  function applyDialect(d) {
+    if (!d || !('dialect' in d)) return;
+    currentDialect = d.dialect || null;
+    currentDialectExplicit = Boolean(d.dialect && d.dialectExplicit);
+  }
+  // طلب صريح في كلام الزائر نفسه: نعرفه هنا فوراً حتى تكون عبارة
+  // الانتظار الصوتية بنفس اللهجة المطلوبة من أول لحظة.
+  function detectExplicitDialectClient(text) {
+    var n = ' ' + String(text || '').toLowerCase()
+      .replace(/[\u064B-\u065F\u0670]/g, '')
+      .replace(/[إأآ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه')
+      .replace(/[؟?!.،,؛:«»"']/g, ' ').replace(/\s+/g, ' ') + ' ';
+    if (/(ترجم|ترجمه|معنى كلمه|ما معنى)/.test(n)) return null;
+    var names = [
+      ['shami', ['السوريه', 'سوريه', 'الشاميه', 'شاميه']],
+      ['yemeni', ['اليمنيه', 'يمنيه']],
+      ['egyptian', ['المصريه', 'مصريه']],
+      ['moroccan', ['المغربيه', 'مغربيه', 'الدارجه', 'دارجه']],
+      ['gulf', ['الخليجيه', 'خليجيه', 'السعوديه', 'الكويتيه']],
+      ['iraqi', ['العراقيه', 'عراقيه']],
+      ['fusha', ['الفصحى', 'فصحى']]
+    ];
+    var verbs = /(كلمني|احكي معي|احكي|تكلم معي|تكلم|رد علي|جاوبني|حاكيني|غير لهجتك|بدل لهجتك|خليك على|استمر على|ارجع لل|رجع لل)/;
+    if (!verbs.test(n)) return null;
+    for (var i = 0; i < names.length; i++) {
+      for (var j = 0; j < names[i][1].length; j++) {
+        if (n.indexOf(names[i][1][j]) !== -1) return names[i][0];
+      }
+    }
+    return null;
+  }
+  function noteExplicitDialect(text) {
+    if (pub.dialectsEnabled === false) return;
+    var d = detectExplicitDialectClient(text);
+    if (d) { currentDialect = d; currentDialectExplicit = true; }
+  }
 
   function addMessage(role, text) {
     var div = document.createElement('div');
@@ -243,6 +285,7 @@
     funnyLineNl: 'Sorry hoor, dit is wel heel veel tekst, ik ben moe van het praten! Ik heb je dit uitgelegd, lees de rest zelf even, want je maakt me moe.',
     historyMessages: 10,
     fillerEnabled: true,
+    dialectsEnabled: true,
     fileAnalysisEnabled: true,
     imageGenEnabled: true
   };
@@ -440,6 +483,7 @@
       message = attachmentToSend.preview ? T('analyzeDefault') : T('analyzeFileDefault');
     }
     if (!message) return;
+    noteExplicitDialect(message);
     pendingAttachment = null;
     imageInput.value = '';
     document.getElementById('imagePreview').classList.remove('open');
@@ -511,8 +555,9 @@
     fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: message, history: history.slice(-pub.historyMessages), conversationId: conversationId, visitorName: visitorName, lang: voiceLanguage, file: attachmentToSend ? { name: attachmentToSend.name, mimeType: attachmentToSend.mimeType, data: attachmentToSend.data } : undefined })
+      body: JSON.stringify({ message: message, history: history.slice(-pub.historyMessages), conversationId: conversationId, visitorName: visitorName, lang: voiceLanguage, dialect: currentDialect || undefined, dialectExplicit: currentDialectExplicit || undefined, file: attachmentToSend ? { name: attachmentToSend.name, mimeType: attachmentToSend.mimeType, data: attachmentToSend.data } : undefined })
     }).then(function (r) { return r.json(); }).then(function (d) {
+      applyDialect(d);
       applySessionVoice(d);
       if (d && d.conversationId) conversationId = d.conversationId;
       if (d && d.takeover) {
@@ -723,6 +768,15 @@
       general: { short: ['Eén momentje.', 'Prima, heel even.', 'Laat me kijken.', 'Ik ben er, één moment.', 'Heel even.', 'Laten we nu kijken, blijf even bij me.'], long: ['Oké, ik begrijp je nu. Wacht even, laat me nadenken en het juiste antwoord voor je zoeken.', 'Ah, nu begrijp ik je. Laat me even denken, dan geef ik je het juiste antwoord.', 'Wacht een moment, laat me goed kijken zodat ik geen fout maak.'] }
     }
   };
+  // عبارات انتظار محايدة بلهجة المحادثة الثابتة، لا تخالف كلام الزائر.
+  var DIALECT_FILLERS = {
+    shami: { short: ['لحظة وحدة، أنا معك.', 'تمام، ثواني بس.', 'هلق بشوف لك.', 'خليك معي لحظة.'], long: ['تمام، فهمت عليك. خليني فكر شوي وجيب لك الجواب الصح، خليك معي.'] },
+    yemeni: { short: ['لحظة واحدة، أنا معك.', 'تمام، ثواني بس.', 'ذلحين أشوف لك.', 'خليك معي لحظة.'], long: ['تمام، فهمت عليك. خليني أفكر شوية وأجيب لك الجواب الصح، خليك معي.'] },
+    egyptian: { short: ['لحظة واحدة، أنا معاك.', 'تمام، ثواني بس.', 'دلوقتي أشوف لك.', 'خليك معايا لحظة.'], long: ['تمام، فهمتك. خليني أفكر شوية وأجيب لك الإجابة الصح، خليك معايا.'] },
+    moroccan: { short: ['لحظة وحدة، أنا معاك.', 'واخا، ثواني بس.', 'دابا نشوف ليك.', 'بقى معايا لحظة.'], long: ['واخا، فهمتك. خليني نفكر شوية ونجيب ليك الجواب الصح، بقى معايا.'] },
+    gulf: { short: ['لحظة وحدة، أنا معك.', 'تمام، ثواني بس.', 'الحين أشوف لك.', 'خلك معي لحظة.'], long: ['تمام، فهمت عليك. خلني أفكر شوي وأجيب لك الجواب الصح، خلك معي.'] },
+    iraqi: { short: ['لحظة وحدة، أنا وياك.', 'تمام، ثواني بس.', 'هسه أشوف لك.', 'ابقى وياي لحظة.'], long: ['تمام، فهمت عليك. خليني أفكر شوية وأجيب لك الجواب الصح، ابقى وياي.'] }
+  };
   function classifyFiller(text) {
     // يقين عالٍ فقط: طلبات صريحة بصيغ واضحة. أي شك يرجع للعامة المحايدة.
     var t = ' ' + String(text || '').toLowerCase()
@@ -767,6 +821,7 @@
     if (fillerLongTimer) { clearTimeout(fillerLongTimer); fillerLongTimer = null; }
   }
   function scheduleFiller(said) {
+    noteExplicitDialect(said);
     cancelScheduledFiller();
     cancelLongFiller();
     fillerWaiting = true;
@@ -826,7 +881,11 @@
   function playFiller(said, tier) {
     if (!callActive || pub.fillerEnabled === false || ownerPlaying) return;
     var lang = /[\u0600-\u06FF]/.test(said) ? 'ar' : 'nl';
-    var list = FILLERS[lang][classifyFiller(said)][tier === 'long' ? 'long' : 'short'];
+    var dialectFillers = (lang === 'ar' && pub.dialectsEnabled !== false && currentDialect && DIALECT_FILLERS[currentDialect])
+      ? DIALECT_FILLERS[currentDialect] : null;
+    var list = dialectFillers
+      ? dialectFillers[tier === 'long' ? 'long' : 'short']
+      : FILLERS[lang][classifyFiller(said)][tier === 'long' ? 'long' : 'short'];
     var choices = list.filter(function (x) { return lastFillers.indexOf(x) === -1; });
     if (!choices.length) choices = list;
     var phrase = choices[Math.floor(Math.random() * choices.length)] || list[0];
@@ -841,7 +900,7 @@
       if (seq !== fillerSeq || gate.settled || !callActive || ownerPlaying) { settleFiller(gate); return; }
       if (!('speechSynthesis' in window)) { settleFiller(gate); return; }
       var u = new SpeechSynthesisUtterance(phrase);
-      u.lang = lang === 'ar' ? 'ar-SA' : 'nl-NL';
+      u.lang = lang === 'ar' ? (DIALECT_LOCALES[currentDialect] || 'ar-SA') : 'nl-NL';
       u.rate = FILLER_DEVICE_RATE;
       u.pitch = FILLER_DEVICE_PITCH;
       gate.stop = function () { try { window.speechSynthesis.cancel(); } catch (e) {} };
@@ -936,8 +995,12 @@
       if (!callActive || ownerPlaying) { if (!ownerPlaying) speaking = false; return; }
       if (!('speechSynthesis' in window)) { speaking = false; startListening(); return; }
       var u = new SpeechSynthesisUtterance(text);
-      // لغة الرد نفسه أولاً (رد هولندي يُنطق بالهولندية)، وإلا لغة المبدّل.
-      u.lang = detectVoiceLanguage(text) || voiceLanguage;
+      // لغة الرد نفسه أولاً (رد هولندي يُنطق بالهولندية)، وإلا لهجة
+      // المحادثة الثابتة، وإلا لغة المبدّل.
+      var detectedLang = detectVoiceLanguage(text);
+      u.lang = detectedLang === 'nl-NL' ? 'nl-NL'
+        : (detectedLang === 'ar-SA' && DIALECT_LOCALES[currentDialect]) ? DIALECT_LOCALES[currentDialect]
+        : (detectedLang || voiceLanguage);
       speaking = true;
       u.onend = function () { speaking = false; if (callActive) startListening(); };
       u.onerror = function () { speaking = false; if (callActive) startListening(); };
@@ -947,6 +1010,7 @@
 
   function startListening() {
     if (!callActive || muted || !recognition || speaking || processingVoice || listening) return;
+    recognition.lang = voiceLanguage === 'nl-NL' ? 'nl-NL' : (DIALECT_LOCALES[currentDialect] || voiceLanguage);
     setCallStatus('listening');
     try { recognition.start(); listening = true; } catch (e) {}
   }
@@ -986,9 +1050,10 @@
         fetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: said, history: history.slice(-pub.historyMessages), conversationId: conversationId, visitorName: visitorName })
+          body: JSON.stringify({ message: said, history: history.slice(-pub.historyMessages), conversationId: conversationId, visitorName: visitorName, lang: voiceLanguage, dialect: currentDialect || undefined, dialectExplicit: currentDialectExplicit || undefined })
         }).then(function (r) { return r.json(); }).then(function (d) {
           cancelScheduledFiller(); // وصل الرد، لا عبارة إن لم تكن بدأت
+          applyDialect(d);
           applySessionVoice(d); // قبل النطق، فيُقال الترحيب بصوت ملاك نفسه
           if (d && d.conversationId) conversationId = d.conversationId;
           if (d && d.takeover) {
