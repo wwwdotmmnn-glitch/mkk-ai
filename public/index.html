@@ -208,15 +208,32 @@
   });
   var history = [];
   // لهجة المحادثة الثابتة: طلب الزائر الصريح يطبق فوراً ويستمر حتى
-  // يطلب تغييره، والاكتشاف التلقائي يثبت بعد أول رد بالفصحى. الحالة
-  // ترسل مع كل رسالة ويعيدها الخادم محدثة في كل رد.
+  // يطلب تغييره. والاكتشاف التلقائي لا ينتقل صامتاً: بعد أول رد
+  // بالفصحى والتأكد من لهجة الزائر نسأله بلطف مرة واحدة (إذن، أصل،
+  // اقتراح) وننتظر جوابه قبل التثبيت، ولا نكرر إن رفض. الحالة ترسل
+  // مع كل رسالة ويعيدها الخادم محدثة في كل رد.
   var currentDialect = null;
   var currentDialectExplicit = false;
+  var currentDialectPending = null;
+  var currentDialectAskStage = null;
+  var currentDialectAsked = false;
   var DIALECT_LOCALES = { fusha: 'ar-SA', shami: 'ar-SY', yemeni: 'ar-YE', egyptian: 'ar-EG', moroccan: 'ar-MA', gulf: 'ar-SA', iraqi: 'ar-IQ' };
   function applyDialect(d) {
     if (!d || !('dialect' in d)) return;
     currentDialect = d.dialect || null;
     currentDialectExplicit = Boolean(d.dialect && d.dialectExplicit);
+    if ('dialectPending' in d) currentDialectPending = d.dialectPending || null;
+    if ('dialectAskStage' in d) currentDialectAskStage = d.dialectAskStage || null;
+    if ('dialectAsked' in d) currentDialectAsked = Boolean(d.dialectAsked);
+  }
+  function dialectStateFields() {
+    return {
+      dialect: currentDialect || undefined,
+      dialectExplicit: currentDialectExplicit || undefined,
+      dialectPending: currentDialectPending || undefined,
+      dialectAskStage: currentDialectAskStage || undefined,
+      dialectAsked: currentDialectAsked || undefined
+    };
   }
   // طلب صريح في كلام الزائر نفسه: نعرفه هنا فوراً حتى تكون عبارة
   // الانتظار الصوتية بنفس اللهجة المطلوبة من أول لحظة.
@@ -247,7 +264,7 @@
   function noteExplicitDialect(text) {
     if (pub.dialectsEnabled === false) return;
     var d = detectExplicitDialectClient(text);
-    if (d) { currentDialect = d; currentDialectExplicit = true; }
+    if (d) { currentDialect = d; currentDialectExplicit = true; currentDialectPending = null; currentDialectAskStage = null; currentDialectAsked = true; }
   }
 
   function addMessage(role, text) {
@@ -555,7 +572,7 @@
     fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: message, history: history.slice(-pub.historyMessages), conversationId: conversationId, visitorName: visitorName, lang: voiceLanguage, dialect: currentDialect || undefined, dialectExplicit: currentDialectExplicit || undefined, file: attachmentToSend ? { name: attachmentToSend.name, mimeType: attachmentToSend.mimeType, data: attachmentToSend.data } : undefined })
+      body: JSON.stringify({ message: message, history: history.slice(-pub.historyMessages), conversationId: conversationId, visitorName: visitorName, lang: voiceLanguage, ...dialectStateFields(), file: attachmentToSend ? { name: attachmentToSend.name, mimeType: attachmentToSend.mimeType, data: attachmentToSend.data } : undefined })
     }).then(function (r) { return r.json(); }).then(function (d) {
       applyDialect(d);
       applySessionVoice(d);
@@ -1050,7 +1067,7 @@
         fetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: said, history: history.slice(-pub.historyMessages), conversationId: conversationId, visitorName: visitorName, lang: voiceLanguage, dialect: currentDialect || undefined, dialectExplicit: currentDialectExplicit || undefined })
+          body: JSON.stringify({ message: said, history: history.slice(-pub.historyMessages), conversationId: conversationId, visitorName: visitorName, lang: voiceLanguage, ...dialectStateFields() })
         }).then(function (r) { return r.json(); }).then(function (d) {
           cancelScheduledFiller(); // وصل الرد، لا عبارة إن لم تكن بدأت
           applyDialect(d);

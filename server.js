@@ -408,9 +408,12 @@ function presetAnswer(text) {
 // الأساس طلب الزائر: إن طلب لهجة صراحة («كلمني بالسورية») نتكلم بها
 // فوراً ونستمر عليها في المحادثة كلها حتى يطلب تغييرها. وإن لم يطلب،
 // أول مرة نتكلم بالفصحى حتى نتأكد مئة بالمئة من لهجة الزائر من كلامه،
-// ثم بعد ذلك نتكلم معه بها ونثبت عليها، ولا نغيّرها دائماً إلا بطلبه.
-// الحالة تعيش في صفحة الزائر وترسل مع
-// كل رسالة (dialect + dialectExplicit)، وتُستنتج أيضاً من تاريخ
+// فلا ننتقل صامتاً: نقطع الموضوع بلطف مرة واحدة فقط في المحادثة —
+// «عفواً على المقاطعة، ممكن أسألك سؤال؟» ثم «هل أنت سوري؟» ثم
+// «ما رأيك نتكلم بلهجتك؟» — وننتظر جوابه قبل التثبيت، ولا نكرر السؤال
+// إن رفض أو تجاهله. الحالة تعيش في صفحة الزائر وترسل مع
+// كل رسالة (dialect + dialectExplicit + dialectPending +
+// dialectAskStage + dialectAsked)، وتُستنتج أيضاً من تاريخ
 // المحادثة احتياطاً. الردود المعدّة والهوية تبقى كما هي دون مساس،
 // والهولندية تبقى هولندية كاملة. مالك يستطيع إيقاف الميزة أو اختيار
 // اللهجة الافتراضية من لوحته السرية.
@@ -424,7 +427,7 @@ const DIALECTS = {
     markers: [['ماذا', 1], ['لماذا', 1], ['هل يمكنك', 2], ['من فضلك', 1], ['كيف حالك', 1], ['شكرا لك', 1], ['اريد ان', 1], ['ما هو', 1], ['ما هي', 1]],
   },
   shami: {
-    label: 'السورية الشامية', speechLang: 'ar-SY',
+    label: 'السورية الشامية', speechLang: 'ar-SY', person: 'سوري',
     instruction: 'باللهجة السورية الشامية الطبيعية، بكلمات مثل: شو، هلق، بدي، هيك، كتير، منيح، ليش، وين، عم، لسا، شوي',
     confirm: 'تمام، من هلق رح احكي معك بالسورية الشامية، ونضل عليها حتى تطلب تغييرها. شو بتحب تسألني؟',
     fallback: 'عفواً، ما قدرت جاوبك هلق. جرّب مرة تانية بعد شوي، وأنا بجاوبك.',
@@ -432,7 +435,7 @@ const DIALECTS = {
     markers: [['شو', 2], ['هلق', 3], ['بدي', 2], ['هيك', 2], ['كتير', 2], ['منيح', 3], ['شو اخبارك', 3], ['كيفك', 2], ['عنجد', 2], ['لسا', 1], ['هاد', 1], ['هاي', 1], ['تكرم', 1], ['على راسي', 1], ['شوي', 1], ['وين', 1], ['ليش', 1]],
   },
   yemeni: {
-    label: 'اليمنية', speechLang: 'ar-YE',
+    label: 'اليمنية', speechLang: 'ar-YE', person: 'يمني',
     instruction: 'باللهجة اليمنية الطبيعية المفهومة، بكلمات مثل: أيش، ذلحين، أشتي، عاد، حق، كيف حالك، على عيني',
     confirm: 'تمام، من ذلحين عادنا أكلمك باليمنية، ونستمر عليها لما تطلب تغييرها. أيش تشتي تسألني؟',
     fallback: 'عفواً، ما قدرت أجاوبك ذلحين. جرّب مرة ثانية بعد شوية، وعادنا أجاوبك.',
@@ -440,7 +443,7 @@ const DIALECTS = {
     markers: [['اشتي', 3], ['تشتي', 3], ['ذلحين', 3], ['عادني', 2], ['عاده', 1], ['ايش', 1], ['على عيني', 1], ['يا خبير', 2], ['ماهو', 1], ['حقك', 1]],
   },
   egyptian: {
-    label: 'المصرية', speechLang: 'ar-EG',
+    label: 'المصرية', speechLang: 'ar-EG', person: 'مصري',
     instruction: 'باللهجة المصرية الطبيعية، بكلمات مثل: إزيك، عايز، دلوقتي، كده، أوي، ليه، فين، عشان، عامل إيه',
     confirm: 'تمام، من دلوقتي هكلمك بالمصرية، وهنفضل عليها لحد ما تطلب تغييرها. تحب تسألني عن إيه؟',
     fallback: 'معلش، مقدرتش أجاوبك دلوقتي. جرّب تاني بعد شوية، وهجاوبك.',
@@ -448,7 +451,7 @@ const DIALECTS = {
     markers: [['ازيك', 3], ['عايز', 3], ['عاوز', 3], ['دلوقتي', 3], ['كده', 2], ['اوي', 2], ['عامل ايه', 3], ['ازاي', 2], ['عشان', 1], ['علشان', 1], ['ليه', 1], ['فين', 1], ['برضه', 2], ['خالص', 1], ['يا باشا', 2]],
   },
   moroccan: {
-    label: 'المغربية', speechLang: 'ar-MA',
+    label: 'المغربية', speechLang: 'ar-MA', person: 'مغربي',
     instruction: 'بالدارجة المغربية الطبيعية مع بقائها مفهومة، بكلمات مثل: شنو، دابا، بغيت، بزاف، مزيان، واخا، كيفاش، علاش، صافي',
     confirm: 'واخا، من دابا غادي نهضر معاك بالمغربية، ونبقاو عليها حتى تطلب تبدلها. شنو بغيتي تسولني؟',
     fallback: 'سمح ليا، ما قدرتش نجاوبك دابا. جرّب مرة أخرى من بعد شوية، وغادي نجاوبك.',
@@ -456,7 +459,7 @@ const DIALECTS = {
     markers: [['بغيت', 3], ['بزاف', 3], ['دابا', 3], ['كيفاش', 3], ['علاش', 2], ['واخا', 3], ['مزيان', 2], ['لاباس', 2], ['شنو', 1], ['شحال', 2], ['غادي', 2], ['هادشي', 2], ['ديال', 2], ['صافي', 1], ['بصح', 1], ['اش خبارك', 3]],
   },
   gulf: {
-    label: 'الخليجية', speechLang: 'ar-SA',
+    label: 'الخليجية', speechLang: 'ar-SA', person: 'خليجي',
     instruction: 'باللهجة الخليجية الطبيعية، بكلمات مثل: شلونك، الحين، وايد، أبي، وش، ترى، عساك بخير، أبشر',
     confirm: 'تمام، من الحين بكلمك بالخليجية، ونستمر عليها لين تطلب تغييرها. وش تحب تسألني؟',
     fallback: 'عذراً، ما قدرت أجاوبك الحين. جرّب مرة ثانية بعد شوي، وأبشر بالجواب.',
@@ -464,7 +467,7 @@ const DIALECTS = {
     markers: [['شلونك', 2], ['وايد', 2], ['الحين', 2], ['ابي', 2], ['شفيك', 2], ['عساك', 2], ['طال عمرك', 3], ['هلا والله', 2], ['وش', 1], ['ترى', 1], ['ابشر', 1], ['خوش', 1], ['چذي', 3]],
   },
   iraqi: {
-    label: 'العراقية', speechLang: 'ar-IQ',
+    label: 'العراقية', speechLang: 'ar-IQ', person: 'عراقي',
     instruction: 'باللهجة العراقية الطبيعية، بكلمات مثل: شنو، هسه، هواية، ماكو، أكو، شلونك، تدلل، على راسي',
     confirm: 'تمام، من هسه راح أحجي وياك بالعراقية، ونبقى عليها لحد ما تطلب تغييرها. شنو تحب تسألني؟',
     fallback: 'عفواً، ما كدرت أجاوبك هسه. جرّب مرة ثانية بعد شوية، وأجاوبك تدلل.',
@@ -526,47 +529,157 @@ function detectDialect(text) {
   return best;
 }
 
-// ترتيب الحسم: طلب صريح الآن يطبق فوراً، ثم لهجة ثابتة من طلب سابق
-// أو من اكتشاف مؤكد سابق فنثبت عليها ولا نبدّلها إلا بطلب الزائر.
-// إن لم تثبت لهجة بعد واكتشفنا لهجته من كلامه بيقين عالٍ، فهذا الرد
-// الأول يبقى بالفصحى، وتثبت لهجته للردود التالية. وإن لم يتضح شيء
-// فاللهجة الافتراضية من لوحة مالك، وإلا الفصحى.
+// سؤال اللهجة بلطف عند التأكد منها: إذن، ثم أصل، ثم اقتراح،
+// وننتظر جواب الزائر في كل خطوة قبل التثبيت.
+const DIALECT_ASK_STAGES = ['permission', 'origin', 'propose'];
+function dialectAskReply(stage, key) {
+  const d = DIALECTS[key];
+  if (!d || !d.person) return null;
+  if (stage === 'permission') return 'عفواً على المقاطعة، ممكن أسألك سؤال؟';
+  if (stage === 'origin') return `هل أنت ${d.person}؟`;
+  if (stage === 'propose') return `ما رأيك نتكلم بلهجتك ${d.label}؟`;
+  return null;
+}
+function isDialectYes(text) {
+  const n = normalize(text);
+  if (!n || isDialectNo(text)) return false;
+  return /(^| )(نعم|اي|ايوه|ايوا|تفضل|اسال|اسأل|طبعا|اكيد|موافق|تمام|حاضر|يلا|ماشي|واخا|زين|خوش|صح|صحيح|انا كذلك|هيك|كده|هكذا)( |$)/.test(' ' + n + ' ')
+    || /^(نعم|اي|ايوه|تفضل|اسال|طبعا|اكيد|موافق)( |$)/.test(n);
+}
+function isDialectNo(text) {
+  const n = normalize(text);
+  return n === 'لا' || n.startsWith('لا ') || n.startsWith('لا،')
+    || /(^| )(لا شكرا|ما بدي|ما اريد|مش عايز|مش عاوز|بلاش|ما بغيت|لا احب|خلينا بالفصحي|خليك بالفصحي|ابقى بالفصحي)( |$)/.test(' ' + n + ' ');
+}
+// تصحيح الزائر لأصله: «لا، أنا يمني» / «أنا من اليمن».
+function dialectOriginCorrection(text) {
+  const n = normalize(text);
+  if (!/(^| )انا( |$)/.test(' ' + n + ' ')) return null;
+  for (const key of DIALECT_KEYS) {
+    const d = DIALECTS[key];
+    if (!d.person) continue;
+    if (dialectWordIn(n, normalize(d.person))) return key;
+    for (const name of d.names) {
+      if (dialectWordIn(n, name)) return key;
+    }
+  }
+  return null;
+}
+// استنتاج حالة سؤال اللهجة من التاريخ احتياطاً إن ضاعت حالة الصفحة:
+// آخر رسالة مساعد هي سؤالنا نفسه يعني ما زلنا ننتظر الجواب، وأي ظهور
+// لسؤال الإذن في التاريخ يعني سألنا مرة فلا نكرر أبداً.
+function dialectAskFromHistory(history) {
+  // ملاحظة: normalize يحوّل «على» إلى «علي» و«عفواً» إلى «عفوا».
+  if (!Array.isArray(history)) return { pending: null, stage: null, asked: false };
+  let asked = false;
+  for (const m of history) {
+    if (m && m.role === 'assistant' && normalize(m.content).includes('عفوا علي المقاطعه') && normalize(m.content).includes('ممكن اسالك')) asked = true;
+  }
+  const lastAssistant = [...history].reverse().find((m) => m && m.role === 'assistant' && m.content);
+  if (!lastAssistant) return { pending: null, stage: null, asked };
+  const n = normalize(lastAssistant.content);
+  if (n.includes('عفوا علي المقاطعه') && n.includes('ممكن اسالك')) {
+    // اللهجة المقصودة لا تظهر في سؤال الإذن؛ تُستنتج من كلام الزائر قبله.
+    const priorUser = history.filter((m) => m && m.role !== 'assistant' && m.content);
+    for (let i = priorUser.length - 1; i >= 0; i--) {
+      const detected = detectDialect(priorUser[i].content);
+      if (detected && detected !== 'fusha') return { pending: detected, stage: 'permission', asked: true };
+    }
+    return { pending: null, stage: null, asked };
+  }
+  for (const key of DIALECT_KEYS) {
+    const d = DIALECTS[key];
+    if (!d.person) continue;
+    if (n === normalize(`هل أنت ${d.person}؟`)) return { pending: key, stage: 'origin', asked: true };
+    if (n === normalize(`ما رأيك نتكلم بلهجتك ${d.label}؟`)) return { pending: key, stage: 'propose', asked: true };
+  }
+  return { pending: null, stage: null, asked };
+}
+
+// ترتيب الحسم: طلب صريح الآن يطبق فوراً، ثم لهجة ثابتة سابقة فنثبت
+// عليها ولا نبدّلها إلا بطلب الزائر. إن لم تثبت لهجة بعد واكتشفنا
+// لهجته بيقين عالٍ فلا انتقال صامتاً: نسأله بلطف مرة واحدة (إذن،
+// أصل، اقتراح) وننتظر جوابه قبل التثبيت، وإن رفض أو تجاهل السؤال
+// لا نكرره في هذه المحادثة أبداً. وإن لم يتضح شيء فاللهجة الافتراضية
+// من لوحة مالك، وإلا الفصحى.
 // يرجع dialect = اللهجة الثابتة لحالة المحادثة، وreplyDialect = لهجة
-// هذا الرد نفسه (تختلف عنها في أول رد عند الاكتشاف التلقائي فقط).
-function resolveDialect(message, history, settings, clientDialect, clientExplicit) {
+// هذا الرد نفسه، وaskReply = نص سؤال اللهجة إن كان هذا الرد هو السؤال.
+function resolveDialect(message, history, settings, clientDialect, clientExplicit, clientState) {
   const previous = DIALECT_KEYS.includes(clientDialect) ? clientDialect : null;
   const previousExplicit = Boolean(previous && clientExplicit);
+  const base = { dialect: null, replyDialect: 'fusha', explicit: false, previous, previousExplicit, pendingDialect: null, dialectAskStage: null, dialectAsked: false, askReply: null };
   if (!settings || settings.dialectsEnabled === false) {
-    return { dialect: null, replyDialect: null, explicit: false, previous, previousExplicit };
+    return { ...base, replyDialect: null, dialectAsked: true };
   }
   const explicitNow = explicitDialectRequest(message);
-  if (explicitNow) return { dialect: explicitNow, replyDialect: explicitNow, explicit: true, previous, previousExplicit };
-  if (previous) return { dialect: previous, replyDialect: previous, explicit: previousExplicit, previous, previousExplicit };
-  if (Array.isArray(history)) {
-    const priorUser = history.filter((m) => m && m.role !== 'assistant' && m.content
-      && normalize(m.content) !== normalize(message));
-    for (let i = priorUser.length - 1; i >= 0; i--) {
-      const fromHistory = explicitDialectRequest(priorUser[i].content);
-      if (fromHistory) return { dialect: fromHistory, replyDialect: fromHistory, explicit: true, previous, previousExplicit };
+  if (explicitNow) return { ...base, dialect: explicitNow, replyDialect: explicitNow, explicit: true, dialectAsked: true };
+  if (previous) return { ...base, dialect: previous, replyDialect: previous, explicit: previousExplicit, dialectAsked: true };
+  const priorUser = Array.isArray(history)
+    ? history.filter((m) => m && m.role !== 'assistant' && m.content && normalize(m.content) !== normalize(message))
+    : [];
+  for (let i = priorUser.length - 1; i >= 0; i--) {
+    const fromHistory = explicitDialectRequest(priorUser[i].content);
+    if (fromHistory) return { ...base, dialect: fromHistory, replyDialect: fromHistory, explicit: true, dialectAsked: true };
+  }
+  const fromHistoryAsk = dialectAskFromHistory(history);
+  const clientPending = clientState && DIALECT_KEYS.includes(clientState.dialectPending) && clientState.dialectPending !== 'fusha'
+    && DIALECT_ASK_STAGES.includes(clientState.dialectAskStage)
+    ? { pending: clientState.dialectPending, stage: clientState.dialectAskStage }
+    : null;
+  const pending = clientPending || (fromHistoryAsk.pending ? { pending: fromHistoryAsk.pending, stage: fromHistoryAsk.stage } : null);
+  const askedAlready = Boolean((clientState && clientState.dialectAsked) || fromHistoryAsk.asked);
+  const defaultReply = DIALECT_KEYS.includes(settings.defaultDialect) ? settings.defaultDialect : 'fusha';
+
+  if (pending) {
+    const correction = dialectOriginCorrection(message);
+    if (correction && pending.stage !== 'permission') {
+      // «أنا يمني» تصحيح أو تأكيد للأصل: نقترح لهجته هو مباشرة.
+      return { ...base, replyDialect: 'fusha', pendingDialect: correction, dialectAskStage: 'propose', dialectAsked: true, askReply: dialectAskReply('propose', correction) };
     }
-    // لهجة اكتُشفت بيقين في رسالة سابقة: الرد الأول بالفصحى حدث أصلاً،
-    // فنثبت عليها من الآن ولا نبدّلها إلا بطلب صريح.
+    if (isDialectYes(message)) {
+      if (pending.stage === 'permission') {
+        return { ...base, replyDialect: 'fusha', pendingDialect: pending.pending, dialectAskStage: 'origin', dialectAsked: true, askReply: dialectAskReply('origin', pending.pending) };
+      }
+      if (pending.stage === 'origin') {
+        return { ...base, replyDialect: 'fusha', pendingDialect: pending.pending, dialectAskStage: 'propose', dialectAsked: true, askReply: dialectAskReply('propose', pending.pending) };
+      }
+      // وافق على الاقتراح: الآن فقط تثبت اللهجة، ونؤكد بها ونكمل.
+      return { ...base, dialect: pending.pending, replyDialect: pending.pending, explicit: false, dialectAsked: true, askReply: DIALECTS[pending.pending].confirm };
+    }
+    if (isDialectNo(message)) {
+      return { ...base, replyDialect: defaultReply, dialectAsked: true, askReply: 'حسناً، عفواً على المقاطعة. نكمل كما نحن، تفضّل أكمل موضوعك.' };
+    }
+    // تجاهل السؤال وانتقل لموضوع آخر: لا نكرر السؤال، ونجيب عادياً.
+    return { ...base, replyDialect: defaultReply, dialectAsked: true };
+  }
+
+  if (!askedAlready) {
+    // أول ظهور للهجة: هذا الرد بالفصحى كما طلب مالك حتى نتأكد،
+    // والسؤال بلطف يأتي في الرد التالي قبل أي انتقال.
+    let detected = null;
     for (let i = priorUser.length - 1; i >= 0; i--) {
-      const detectedBefore = detectDialect(priorUser[i].content);
-      if (detectedBefore) return { dialect: detectedBefore, replyDialect: detectedBefore, explicit: false, previous, previousExplicit };
+      const before = detectDialect(priorUser[i].content);
+      if (before && before !== 'fusha') { detected = before; break; }
+    }
+    if (!detected) {
+      const now = detectDialect(message);
+      if (now && now !== 'fusha') return { ...base, replyDialect: 'fusha' };
+    }
+    if (detected && detected !== 'fusha') {
+      // لا نقطع رداً معداً/هوية ولا طلب تصفح أو مرفقاً؛ نؤجل السؤال
+      // لرسالة عادية تالية حتى لا نكسر تلك الردود.
+      const defer = Boolean(clientState && clientState.attachment)
+        || Boolean(presetAnswer(message))
+        || extractBrowseUrls(message).length > 0
+        || Boolean(browseSearchQuery(message));
+      if (!defer) {
+        return { ...base, replyDialect: 'fusha', pendingDialect: detected, dialectAskStage: 'permission', dialectAsked: true, askReply: dialectAskReply('permission', detected) };
+      }
+      return { ...base, replyDialect: 'fusha' };
     }
   }
-  const detected = detectDialect(message);
-  if (detected) {
-    // أول مرة: هذا الرد بالفصحى، ولهجة الزائر تثبت للردود التالية.
-    return { dialect: detected, replyDialect: 'fusha', explicit: false, previous, previousExplicit };
-  }
-  if (DIALECT_KEYS.includes(settings.defaultDialect)) {
-    // الافتراضية لهجة هذا الرد فقط، لا تثبت في الحالة حتى لا تمنع
-    // اكتشاف لهجة الزائر الحقيقية لاحقاً.
-    return { dialect: null, replyDialect: settings.defaultDialect, explicit: false, previous, previousExplicit };
-  }
-  return { dialect: null, replyDialect: 'fusha', explicit: false, previous, previousExplicit };
+  // الافتراضية لهجة هذا الرد فقط، لا تثبت في الحالة.
+  return { ...base, replyDialect: defaultReply, dialectAsked: askedAlready };
 }
 
 // رسالة هي طلب اللهجة وحده دون سؤال آخر: تأكيد فوري بنفس اللهجة،
@@ -2861,11 +2974,17 @@ app.post('/api/chat', async (req, res) => {
 
   const history = (req.body && req.body.history) || [];
   const baseSettings = getSettings();
-  // لهجة المحادثة: طلب الزائر الصريح أولاً ويستمر، وإلا أول رد بالفصحى
-  // حتى نتأكد من لهجته من كلامه ثم نثبت عليها ولا نبدّل إلا بطلبه.
+  // لهجة المحادثة: طلب الزائر الصريح أولاً ويستمر، وإلا فصحى حتى
+  // نتأكد من لهجته، ثم نسأله بلطف مرة واحدة وننتظر جوابه قبل التثبيت.
   const dialectInfo = resolveDialect(
     message, history, baseSettings,
-    req.body && req.body.dialect, req.body && req.body.dialectExplicit
+    req.body && req.body.dialect, req.body && req.body.dialectExplicit,
+    {
+      dialectPending: req.body && req.body.dialectPending,
+      dialectAskStage: req.body && req.body.dialectAskStage,
+      dialectAsked: req.body && req.body.dialectAsked,
+      attachment: Boolean(attachment),
+    }
   );
   const settings = { ...baseSettings, dialect: dialectInfo.replyDialect };
 
@@ -2890,6 +3009,7 @@ app.post('/api/chat', async (req, res) => {
       ok: true, reply: null, takeover: true, preset: false,
       conversationId: takeoverCid, saved: true, savedReason: null, forwarded: false,
       dialect: dialectInfo.dialect, dialectExplicit: dialectInfo.explicit,
+      dialectPending: dialectInfo.pendingDialect, dialectAskStage: dialectInfo.dialectAskStage, dialectAsked: dialectInfo.dialectAsked,
     });
   }
 
@@ -2901,6 +3021,11 @@ app.post('/api/chat', async (req, res) => {
   // حتى يطلب الزائر تغييرها.
   if (!attachment && dialectInfo.explicit && isPureDialectRequest(message)) {
     reply = DIALECTS[dialectInfo.dialect].confirm;
+  }
+  // سؤال اللهجة بلطف: نقطع الموضوع مرة واحدة ونسأل، وننتظر جواب
+  // الزائر قبل أي تثبيت. طلب صريح للهجة يسبقه ويطبق فوراً كما هو.
+  if (!reply && !attachment && dialectInfo.askReply) {
+    reply = dialectInfo.askReply;
   }
 
   // أداة التصفح: رابط في الرسالة أو طلب بحث/تصفح صريح، إن كانت شغالة
@@ -2996,7 +3121,7 @@ app.post('/api/chat', async (req, res) => {
     if (!wifeVoiceId) wifeVoiceId = wifeSessionVoiceId(await ensureFreshSettings());
     sessionVoiceToken = makeWifeVoiceToken(wifeVoiceId);
   }
-  res.json({ ok: true, reply, preset, conversationId, saved: saved.saved, savedReason: saved.saved ? null : saved.reason, forwarded, dialect: dialectInfo.dialect, dialectExplicit: dialectInfo.explicit, sessionVoiceToken: sessionVoiceToken || undefined });
+  res.json({ ok: true, reply, preset, conversationId, saved: saved.saved, savedReason: saved.saved ? null : saved.reason, forwarded, dialect: dialectInfo.dialect, dialectExplicit: dialectInfo.explicit, dialectPending: dialectInfo.pendingDialect, dialectAskStage: dialectInfo.dialectAskStage, dialectAsked: dialectInfo.dialectAsked, sessionVoiceToken: sessionVoiceToken || undefined });
 });
 
 // ---------------------------------------------------------------------------
@@ -6041,7 +6166,7 @@ if (require.main === module) {
 module.exports = app;
 module.exports.browseTool = { isPrivateIp, validateBrowseUrl, extractPageText, extractBrowseUrls, browseSearchQuery, fetchBrowsePage, fetchBrowseOnce, browseSearch };
 // للاختبار المحلي فقط (لا مسار HTTP): اللهجات العربية.
-module.exports.dialects = { DIALECTS, DIALECT_KEYS, explicitDialectRequest, detectDialect, resolveDialect, isPureDialectRequest, dialectInstruction, systemInstruction, defaultSettings, sanitizeSettings };
+module.exports.dialects = { DIALECTS, DIALECT_KEYS, explicitDialectRequest, detectDialect, resolveDialect, isPureDialectRequest, dialectInstruction, dialectAskReply, isDialectYes, isDialectNo, dialectOriginCorrection, dialectAskFromHistory, systemInstruction, defaultSettings, sanitizeSettings };
 // للاختبار المحلي فقط (لا مسار HTTP): أوامر المتصفح الخفي وتشغيلته الداخلية.
 module.exports.hiddenBrowser = {
   hiddenBrowserCommand, hiddenBrowserTakeover, hbIssueTakeover, ownerBrowser, hbQuickBlocked, extractOwnerBrowserUrls, _hbRun: hbRun,
