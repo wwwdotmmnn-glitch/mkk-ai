@@ -44,7 +44,7 @@ app.use((req, res, next) => {
 // أخرى وتخمين نوع الملفات، مع استثناء موقع مالك الرئيسي وحده حتى يفتح
 // المساعد داخل تطبيقه، والسماح بالميكروفون والكاميرا له وللموقع نفسه.
 app.use((req, res, next) => {
-  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'self' https://mkk-hub.vercel.app; base-uri 'self'; form-action 'self'");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; frame-ancestors 'self' https://mkk-hub.vercel.app; base-uri 'self'; form-action 'self'");
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'microphone=(self "https://mkk-hub.vercel.app"), camera=(self "https://mkk-hub.vercel.app"), screen-wake-lock=(self "https://mkk-hub.vercel.app"), geolocation=()');
@@ -5722,12 +5722,12 @@ if (adminEnabled) {
   app.get(base + '/manifest.webmanifest', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.type('application/manifest+json').json({
-      name: 'لوحة تحكم mkk Ai', short_name: 'mkk Ai', lang: 'ar', dir: 'rtl',
+      id: './', name: 'لوحة تحكم mkk Ai', short_name: 'mkk Ai', lang: 'ar', dir: 'rtl', prefer_related_applications: false,
       start_url: './', scope: './', display: 'standalone',
       background_color: '#0f1220', theme_color: '#171b31',
       icons: [
-        { src: 'icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
-        { src: 'icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
+        { src: 'icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+        { src: 'icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
       ],
     });
   });
