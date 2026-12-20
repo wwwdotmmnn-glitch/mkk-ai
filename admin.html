@@ -4,6 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#171b31">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="mkk Ai">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
 <title>لوحة تحكم mkk Ai</title>
 <style>
   * { box-sizing: border-box; }
@@ -106,6 +114,17 @@
 
   <!-- Dashboard -->
   <div id="dashView" class="hidden">
+    <section class="card">
+      <h2>🔔 إشعارات دخول الزوار</h2>
+      <p class="muted" style="margin:0 0 12px">ثبّت هذه اللوحة السرية تطبيقاً على جوالك وفعّل الإشعارات مرة واحدة، فيصلك إشعار فوراً أول ما يدخل أي زائر جديد إلى mkk Ai، حتى واللوحة مغلقة. الإشعارات لك وحدك على أجهزتك التي تفعّلها من هنا بعد تسجيل الدخول.</p>
+      <div class="row">
+        <button id="installAppBtn" class="primary hidden" style="width:auto" type="button">📲 تثبيت اللوحة على الجوال</button>
+        <button id="enablePushBtn" class="primary" style="width:auto" type="button">🔔 تفعيل إشعارات دخول الزوار</button>
+        <button id="disablePushBtn" class="ghost small hidden" type="button">إيقاف إشعارات هذا الجهاز</button>
+      </div>
+      <p class="muted" id="pushStatus" style="margin:10px 0 0">جارٍ فحص الإشعارات…</p>
+    </section>
+
     <section class="card">
       <h2>🤖 الدردشة مع الذكاء الاصطناعي وتنفيذ المهام</h2>
       <p class="muted" style="margin:0 0 12px">صفحة دردشة لك وحدك يا مالك، من لوحتك السرية فقط ولا يراها الزوار، مثل دردشة الزوار لكن كل الميزات مفتوحة فيها. ادردش وأعطِ أوامرك كتابةً من هنا: تصفح وقراءة صفحات وبحث، تحليل ملفات PDF وغيرها، توليد صور، معلومات حية، مراقبة مواقعك وفحصها، مهام وتذكيرات، وتلخيص محادثات الزوار — كلها مجاناً ومفتوحة لك حتى لو أوقفتها عن الزوار. لا دخول حسابات ولا إرسال ولا دفع دون موافقتك الصريحة، ولا تضع كلمة سر أو بطاقة هنا أبداً. هذه المحادثة لا تُحفظ في قاعدة البيانات.</p>
@@ -279,6 +298,86 @@
     return fetch(base + path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts || {}))
       .then(function (r) { return r.json().then(function (j) { return { status: r.status, body: j }; }); });
   }
+
+  // ---------------- تثبيت اللوحة وإشعارات دخول الزوار ----------------
+  var deferredInstallPrompt = null;
+  window.addEventListener('beforeinstallprompt', function (e) {
+    e.preventDefault(); deferredInstallPrompt = e; refreshPushStatus();
+  });
+  function urlBase64ToUint8Array(s) {
+    var padding = '='.repeat((4 - s.length % 4) % 4);
+    var raw = atob((s + padding).replace(/-/g, '+').replace(/_/g, '/'));
+    var out = new Uint8Array(raw.length);
+    for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    return out;
+  }
+  function pushSupported() {
+    return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  }
+  function registerAdminSw() {
+    if (!('serviceWorker' in navigator)) return Promise.reject(new Error('unsupported'));
+    return navigator.serviceWorker.register(base + '/sw.js', { scope: base + '/' });
+  }
+  function refreshPushStatus() {
+    var status = $('pushStatus'); if (!status) return;
+    var standalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone;
+    $('installAppBtn').classList.toggle('hidden', standalone || !deferredInstallPrompt);
+    if (!pushSupported()) {
+      status.textContent = 'هذا المتصفح لا يدعم إشعارات الويب. على آيفون: ثبّت اللوحة على الشاشة الرئيسية أولاً ثم افتحها من الأيقونة وفعّل الإشعارات.';
+      return;
+    }
+    registerAdminSw().then(function (reg) { return reg.pushManager.getSubscription(); })
+      .then(function (sub) {
+        $('enablePushBtn').classList.toggle('hidden', Boolean(sub));
+        $('disablePushBtn').classList.toggle('hidden', !sub);
+        status.textContent = sub
+          ? '✅ الإشعارات مفعّلة على هذا الجهاز: يصلك إشعار فور دخول أي زائر جديد.'
+          : (Notification.permission === 'denied'
+            ? 'الإشعارات محظورة في إعدادات المتصفح لهذا الموقع؛ اسمح بها من إعدادات الموقع ثم جرّب مجدداً.'
+            : 'فعّل الإشعارات مرة واحدة على هذا الجهاز ليصلك إشعار فور دخول أي زائر جديد، حتى واللوحة مغلقة.');
+      }).catch(function () { status.textContent = 'تعذّر تجهيز الإشعارات على هذا الجهاز.'; });
+  }
+  $('installAppBtn').addEventListener('click', function () {
+    if (!deferredInstallPrompt) return;
+    deferredInstallPrompt.prompt();
+    deferredInstallPrompt.userChoice.then(function () { deferredInstallPrompt = null; refreshPushStatus(); });
+  });
+  $('enablePushBtn').addEventListener('click', function () {
+    var status = $('pushStatus');
+    if (!pushSupported()) { refreshPushStatus(); return; }
+    status.textContent = 'جارٍ تفعيل الإشعارات…';
+    Notification.requestPermission().then(function (perm) {
+      if (perm !== 'granted') throw new Error('permission');
+      return Promise.all([registerAdminSw(), api('/api/push/public-key')]);
+    }).then(function (vals) {
+      var reg = vals[0], r = vals[1];
+      if (!r.body || !r.body.ok) throw new Error('key');
+      return reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(r.body.publicKey),
+      });
+    }).then(function (sub) {
+      return api('/api/push/subscribe', { method: 'POST', body: JSON.stringify({ subscription: sub.toJSON() }) });
+    }).then(function (r) {
+      if (!r.body || !r.body.ok) throw new Error('save');
+      return api('/api/push/test', { method: 'POST' });
+    }).then(function () { refreshPushStatus(); })
+      .catch(function () {
+        status.textContent = 'لم تُفعَّل الإشعارات. اسمح بالإشعارات لهذا الموقع ثم جرّب مجدداً.';
+      });
+  });
+  $('disablePushBtn').addEventListener('click', function () {
+    registerAdminSw().then(function (reg) { return reg.pushManager.getSubscription(); })
+      .then(function (sub) {
+        if (!sub) return null;
+        var endpoint = sub.endpoint;
+        return sub.unsubscribe().then(function () {
+          return api('/api/push/unsubscribe', { method: 'POST', body: JSON.stringify({ endpoint: endpoint }) });
+        });
+      }).then(refreshPushStatus).catch(refreshPushStatus);
+  });
+  registerAdminSw().catch(function () {});
+  refreshPushStatus();
 
   $('scanBtn').addEventListener('click', function () {
     var btn = $('scanBtn');

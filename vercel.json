@@ -1,1 +1,1 @@
-{"builds":[{"config":{"includeFiles":["node_modules/@sparticuz/chromium/**"],"maxDuration":60},"src":"server.js","use":"@vercel/node"}],"crons":[{"path":"/api/keep-alive","schedule":"17 8 * * *"}],"routes":[{"dest":"/server.js","src":"/(.*)"}],"version":2}
+{"builds": [{"config": {"includeFiles": ["node_modules/@sparticuz/chromium/**", "admin.html"], "maxDuration": 60}, "src": "server.js", "use": "@vercel/node"}], "crons": [{"path": "/api/keep-alive", "schedule": "17 8 * * *"}], "routes": [{"dest": "/server.js", "src": "/(.*)"}], "version": 2}
