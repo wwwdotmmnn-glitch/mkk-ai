@@ -5717,8 +5717,7 @@ if (adminEnabled) {
 
   // PWA اللوحة السرية: manifest وservice worker والأيقونات تحت المسار
   // السري نفسه فقط، بلا أي سر فيها وبلا تخزين مؤقت لصفحات اللوحة.
-  app.get(base, (req, res) => { res.setHeader('Cache-Control', 'no-store'); res.redirect(302, base + '/'); });
-  app.get(base + '/', (req, res) => { res.setHeader('Cache-Control', 'no-store'); res.sendFile(path.join(__dirname, 'admin.html')); });
+  app.get([base, base + '/'], (req, res) => { res.setHeader('Cache-Control', 'no-store'); res.sendFile(path.join(__dirname, 'admin.html')); });
   app.get(base + '/manifest.webmanifest', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.type('application/manifest+json').json({
