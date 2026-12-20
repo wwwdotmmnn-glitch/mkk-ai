@@ -21,6 +21,7 @@
 
 const express = require('express');
 const path = require('path');
+const fs = require('fs');
 const net = require('net');
 const tls = require('tls');
 const dns = require('dns').promises;
@@ -5717,7 +5718,15 @@ if (adminEnabled) {
 
   // PWA اللوحة السرية: manifest وservice worker والأيقونات تحت المسار
   // السري نفسه فقط، بلا أي سر فيها وبلا تخزين مؤقت لصفحات اللوحة.
-  app.get([base, base + '/'], (req, res) => { res.setHeader('Cache-Control', 'no-store'); res.sendFile(path.join(__dirname, 'admin.html')); });
+  app.get([base, base + '/'], (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    // روابط التثبيت مطلقة تحت المسار السري، حتى يعمل التثبيت سواء فُتح
+    // الرابط بشرطة أخيرة أم دونها (النسبي كان يضيع دون الشرطة).
+    const html = fs.readFileSync(path.join(__dirname, 'admin.html'), 'utf8')
+      .replace('href="manifest.webmanifest"', 'href="' + base + '/manifest.webmanifest"')
+      .replace(/href="icon-192\.png"/g, 'href="' + base + '/icon-192.png"');
+    res.type('html').send(html);
+  });
   app.get(base + '/manifest.webmanifest', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.type('application/manifest+json').json({
