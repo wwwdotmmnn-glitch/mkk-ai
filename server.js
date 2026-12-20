@@ -4020,6 +4020,24 @@ app.post('/api/presence', async (req, res) => {
   res.json({ ok: result.ok, saved: result.saved, reason: result.reason });
 });
 
+// POST /api/entry-notify {source:'games'|'hub'} — إشعار مالك عند دخول
+// صفحة الألعاب أو واجهة hub، من مصدريهما فقط وبمعدل محدود.
+const ENTRY_ORIGINS={'https://games-one-ashen.vercel.app':'games','https://mkk-hub.vercel.app':'hub'};
+app.options('/api/entry-notify',(req,res)=>{
+  const o=req.headers.origin;
+  if(ENTRY_ORIGINS[o]){res.setHeader('Access-Control-Allow-Origin',o);res.setHeader('Access-Control-Allow-Methods','POST');res.setHeader('Access-Control-Allow-Headers','Content-Type');res.setHeader('Vary','Origin');}
+  res.status(204).end();
+});
+app.post('/api/entry-notify',async(req,res)=>{
+  const o=req.headers.origin, src=ENTRY_ORIGINS[o];
+  if(!src||(req.body&&req.body.source)!==src)return res.status(403).json({ok:false});
+  res.setHeader('Access-Control-Allow-Origin',o);res.setHeader('Vary','Origin');
+  if(liveRateLimited('entry:'+src+':'+clientIp(req),5))return res.status(429).json({ok:false});
+  const adminPath=(process.env.ADMIN_PATH||'').trim();
+  await sendOwnerPush({title:src==='games'?'🎮 دخول إلى ألعاب مالك':'🏠 دخول إلى واجهة mkk الرئيسية',body:'دخل شخص الآن',url:/^[A-Za-z0-9_-]{6,64}$/.test(adminPath)?'/'+adminPath+'/':'/',tag:'mkk-entry-'+src+'-'+Date.now()});
+  res.json({ok:true});
+});
+
 // GET /api/owner-messages?conversationId=<uuid>
 // The visitor page polls this; only that exact conversation's clips are
 // returned, and each clip is delivered once.
