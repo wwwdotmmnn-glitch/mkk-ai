@@ -4022,7 +4022,10 @@ app.post('/api/presence', async (req, res) => {
 
 // POST /api/entry-notify {source:'games'|'hub'|'install',name?} — إشعار
 // مالك عند دخول الألعاب أو الواجهة أو تثبيت التطبيق، بالاسم المحفوظ إن
-// وجد وإلا «شخص»، من مصدريهما فقط وبمعدل محدود والاسم منظّف خادمياً.
+// وجد وإلا «شخص»، من مصدريهما فقط والاسم منظّف خادمياً. بلا حد لعدد
+// الإشعارات (طلب مالك 2026-12-21: كل دخول حقيقي يصل حتى لو دخل كثيرون
+// بنفس اللحظة من نفس الشبكة)؛ فقط نفس الاسم+المصدر لا يتكرر خلال دقيقة،
+// والمجهولون لا يحجب بعضهم بعضاً.
 const ENTRY_ORIGINS={'https://games-one-ashen.vercel.app':'games','https://mkk-hub.vercel.app':'hub'};
 app.options('/api/entry-notify',(req,res)=>{
   const o=req.headers.origin;
@@ -4035,9 +4038,10 @@ app.post('/api/entry-notify',async(req,res)=>{
   const src=(wanted==='install'&&originSrc==='hub')?'install':originSrc;
   if(!originSrc||wanted!==src)return res.status(403).json({ok:false});
   res.setHeader('Access-Control-Allow-Origin',o);res.setHeader('Vary','Origin');
-  if(liveRateLimited('entry:'+src+':'+clientIp(req),5))return res.status(429).json({ok:false});
   const adminPath=(process.env.ADMIN_PATH||'').trim();
-  const who=cleanVisitorName(req.body&&req.body.name)||'شخص';
+  const cleanName=cleanVisitorName(req.body&&req.body.name);
+  if(cleanName&&liveRateLimited('entry-dedupe:'+src+':'+cleanName.toLowerCase(),1))return res.json({ok:true,deduped:true});
+  const who=cleanName||'شخص';
   const title=src==='games'?'🎮 دخول إلى ألعاب مالك':src==='install'?'📲 تثبيت تطبيق mkk':'🏠 دخول إلى واجهة mkk الرئيسية';
   const body=src==='games'?'دخل '+who+' إلى الألعاب':src==='install'?'ثبّت '+who+' التطبيق':'دخل '+who+' إلى الواجهة الرئيسية';
   await sendOwnerPush({title:title,body:body,url:/^[A-Za-z0-9_-]{6,64}$/.test(adminPath)?'/'+adminPath+'/':'/',tag:'mkk-entry-'+src+'-'+Date.now()});
