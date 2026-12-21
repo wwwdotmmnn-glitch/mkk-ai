@@ -1285,7 +1285,7 @@
     fetch('/api/presence', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ conversationId: conversationId, visitorName: visitorName, mode: callActive ? 'voice' : 'text' })
+      body: JSON.stringify({ conversationId: conversationId, visitorName: visitorName, mode: callActive ? 'voice' : 'text', standalone: (function(){try{return window.matchMedia('(display-mode: standalone)').matches||window.navigator.standalone===true}catch(e){return false}})() })
     }).catch(function () {});
   }
   sendPresence();

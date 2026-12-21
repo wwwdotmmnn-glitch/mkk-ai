@@ -3472,6 +3472,19 @@ function ensureLiveTables() {
         created_at timestamptz NOT NULL DEFAULT now(),
         last_seen timestamptz NOT NULL DEFAULT now()
       )`);
+      // «المستخدمون» في لوحة تحكم الألعاب: كل اسم محفوظ دخل الواجهة أو
+      // الألعاب أو الذكاء الاصطناعي، وهل ثبّت التطبيق أم من المتصفح،
+      // وآخر دخول وأين. الماضي قبل إنشاء الجدول لا يُسترجع.
+      await pool.query(`CREATE TABLE IF NOT EXISTS public.registered_users (
+        name_key text PRIMARY KEY,
+        name text NOT NULL,
+        installed boolean NOT NULL DEFAULT false,
+        last_mode text NOT NULL DEFAULT 'browser',
+        last_source text NOT NULL DEFAULT 'hub',
+        entries int NOT NULL DEFAULT 1,
+        first_seen timestamptz NOT NULL DEFAULT now(),
+        last_seen timestamptz NOT NULL DEFAULT now()
+      )`);
       await pool.query(`CREATE TABLE IF NOT EXISTS public.custom_presets (
         id uuid PRIMARY KEY,
         question text NOT NULL,
@@ -3711,6 +3724,27 @@ async function sendOwnerPush(payload) {
   } catch (e) {
     return { ok: false, sent: 0, reason: 'push_error' };
   }
+}
+async function recordRegisteredUser(name, source, standalone) {
+  const clean = cleanVisitorName(name);
+  if (!clean || !process.env.DATABASE_URL) return;
+  const src = ['hub', 'games', 'ai', 'install'].includes(source) ? source : 'hub';
+  const installed = standalone === true || src === 'install';
+  try {
+    await ensureLiveTables();
+    await getPgPool().query(
+      `INSERT INTO public.registered_users (name_key, name, installed, last_mode, last_source)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (name_key) DO UPDATE
+         SET name = EXCLUDED.name,
+             installed = public.registered_users.installed OR EXCLUDED.installed,
+             last_mode = EXCLUDED.last_mode,
+             last_source = EXCLUDED.last_source,
+             entries = public.registered_users.entries + 1,
+             last_seen = now()`,
+      [clean.toLowerCase(), clean, installed, installed ? 'app' : 'browser', src]
+    );
+  } catch (e) { /* القائمة لا تعطل الدخول أو الإشعار */ }
 }
 async function notifyOwnerNewVisitor(visitorName, mode) {
   const adminPath = (process.env.ADMIN_PATH || '').trim();
@@ -4021,6 +4055,7 @@ app.post('/api/presence', async (req, res) => {
   // منع التكرار لنفس الاسم في نفس المكان فقط خلال دقيقة؛ دخول الواجهة ثم
   // الذكاء الاصطناعي يعطي إشعارين، والمجهولون لا يحجب بعضهم بعضاً.
   const aiName = cleanVisitorName(body.visitorName);
+  if (result.isNewVisitor) await recordRegisteredUser(aiName, 'ai', body.standalone === true);
   if (result.isNewVisitor && !(aiName && liveRateLimited('entry-dedupe:ai:' + aiName.toLowerCase(), 1))) {
     await notifyOwnerNewVisitor(aiName, body.mode);
   }
@@ -4047,12 +4082,38 @@ app.post('/api/entry-notify',async(req,res)=>{
   res.setHeader('Access-Control-Allow-Origin',o);res.setHeader('Vary','Origin');
   const adminPath=(process.env.ADMIN_PATH||'').trim();
   const cleanName=cleanVisitorName(req.body&&req.body.name);
+  await recordRegisteredUser(cleanName,src,req.body&&req.body.standalone===true);
   if(cleanName&&liveRateLimited('entry-dedupe:'+src+':'+cleanName.toLowerCase(),1))return res.json({ok:true,deduped:true});
   const who=cleanName||'شخص';
   const title=src==='games'?'🎮 دخول إلى ألعاب مالك':src==='install'?'📲 تثبيت تطبيق mkk':'🏠 دخول إلى واجهة mkk الرئيسية';
   const body=src==='games'?'دخل '+who+' إلى الألعاب':src==='install'?'ثبّت '+who+' التطبيق':'دخل '+who+' إلى الواجهة الرئيسية';
   await sendOwnerPush({title:title,body:body,url:/^[A-Za-z0-9_-]{6,64}$/.test(adminPath)?'/'+adminPath+'/':'/',tag:'mkk-entry-'+src+'-'+Date.now()});
   res.json({ok:true});
+});
+
+// POST /api/registered-users {p} — خانة «المستخدمون» في لوحة تحكم
+// الألعاب وحدها. لا تُعرض القائمة إلا بعد تحقق خادمي من كلمة سر لوحة
+// الألعاب نفسها عبر دالة chk في Supabase الألعاب، فلا يراها الزوار.
+const GAMES_SB_URL='https://fkvnhdvhytijboqesabd.supabase.co';
+const GAMES_SB_KEY='sb_publishable_bCiEJwqeUS-TziLEUuHRbQ_vGP75txp';
+app.options('/api/registered-users',(req,res)=>{
+  if(req.headers.origin==='https://games-one-ashen.vercel.app'){res.setHeader('Access-Control-Allow-Origin',req.headers.origin);res.setHeader('Access-Control-Allow-Methods','POST');res.setHeader('Access-Control-Allow-Headers','Content-Type');res.setHeader('Vary','Origin');}
+  res.status(204).end();
+});
+app.post('/api/registered-users',async(req,res)=>{
+  if(req.headers.origin!=='https://games-one-ashen.vercel.app')return res.status(403).json({ok:false});
+  res.setHeader('Access-Control-Allow-Origin',req.headers.origin);res.setHeader('Vary','Origin');res.setHeader('Cache-Control','no-store');
+  if(liveRateLimited('registered-users:'+clientIp(req),10))return res.status(429).json({ok:false,error:'rate_limited'});
+  const pw=String((req.body&&req.body.p)||'');
+  if(!pw||pw.length>200)return res.status(403).json({ok:false});
+  try{
+    const chk=await fetch(GAMES_SB_URL+'/rest/v1/rpc/chk',{method:'POST',signal:AbortSignal.timeout(8000),headers:{apikey:GAMES_SB_KEY,Authorization:'Bearer '+GAMES_SB_KEY,'Content-Type':'application/json'},body:JSON.stringify({p:pw})});
+    if(!chk.ok||(await chk.json())!==true)return res.status(403).json({ok:false});
+    if(!process.env.DATABASE_URL)return res.json({ok:true,users:[]});
+    await ensureLiveTables();
+    const r=await getPgPool().query('SELECT name,installed,last_mode,last_source,entries,first_seen,last_seen FROM public.registered_users ORDER BY last_seen DESC LIMIT 500');
+    res.json({ok:true,users:r.rows});
+  }catch(e){res.status(502).json({ok:false,error:'users_unavailable'});}
 });
 
 // GET /api/owner-messages?conversationId=<uuid>
