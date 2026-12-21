@@ -3499,6 +3499,10 @@ function ensureLiveTables() {
         last_seen timestamptz NOT NULL DEFAULT now(),
         last_ping timestamptz NOT NULL DEFAULT now()
       )`);
+      // اسم يثبّته مالك للشخص في «المستخدمون»؛ يظهر عنده عنواناً وتحته
+      // الاسم الحالي والسابق، ولا يغيّر اسم الشخص في اللعبة.
+      await pool.query('ALTER TABLE public.registered_devices ADD COLUMN IF NOT EXISTS pinned_name text');
+      await pool.query('ALTER TABLE public.registered_users ADD COLUMN IF NOT EXISTS pinned_name text');
       await pool.query(`CREATE TABLE IF NOT EXISTS public.custom_presets (
         id uuid PRIMARY KEY,
         question text NOT NULL,
@@ -4153,23 +4157,60 @@ app.post('/api/registered-users',async(req,res)=>{
     if(!chk.ok||(await chk.json())!==true)return res.status(403).json({ok:false});
     if(!process.env.DATABASE_URL)return res.json({ok:true,users:[]});
     await ensureLiveTables();
-    const dev=await getPgPool().query("SELECT device_key,current_name,name_history,installed,last_mode,last_source,entries,first_seen,last_seen,last_ping,(last_ping>now()-interval '90 seconds') AS online FROM public.registered_devices ORDER BY last_seen DESC LIMIT 500");
-    const legacy=await getPgPool().query('SELECT name,installed,last_mode,last_source,entries,first_seen,last_seen FROM public.registered_users ORDER BY last_seen DESC LIMIT 500');
+    const dev=await getPgPool().query("SELECT device_key,current_name,pinned_name,name_history,installed,last_mode,last_source,entries,first_seen,last_seen,last_ping,(last_ping>now()-interval '90 seconds') AS online FROM public.registered_devices ORDER BY last_seen DESC LIMIT 500");
+    const legacy=await getPgPool().query('SELECT name,pinned_name,installed,last_mode,last_source,entries,first_seen,last_seen FROM public.registered_users ORDER BY last_seen DESC LIMIT 500');
     const crypto=require('crypto');
     const known=new Set();
     const users=dev.rows.map(function(d){
       const hist=Array.isArray(d.name_history)?d.name_history:[];
       hist.forEach(function(h){if(h&&h.name)known.add(String(h.name).toLowerCase())});
       if(d.current_name)known.add(String(d.current_name).toLowerCase());
-      return {id:'d'+crypto.createHash('sha256').update(d.device_key).digest('hex').slice(0,16),name:d.current_name,history:hist,installed:d.installed,last_mode:d.last_mode,last_source:d.last_source,entries:d.entries,first_seen:d.first_seen,last_seen:d.last_seen,last_ping:d.last_ping,online:d.online===true};
+      return {pinned:d.pinned_name||null,id:'d'+crypto.createHash('sha256').update(d.device_key).digest('hex').slice(0,16),name:d.current_name,history:hist,installed:d.installed,last_mode:d.last_mode,last_source:d.last_source,entries:d.entries,first_seen:d.first_seen,last_seen:d.last_seen,last_ping:d.last_ping,online:d.online===true};
     });
     legacy.rows.forEach(function(u){
       if(known.has(String(u.name).toLowerCase()))return;
-      users.push({id:'n'+crypto.createHash('sha256').update(String(u.name).toLowerCase()).digest('hex').slice(0,16),name:u.name,history:[{name:u.name,at:u.first_seen}],installed:u.installed,last_mode:u.last_mode,last_source:u.last_source,entries:u.entries,first_seen:u.first_seen,last_seen:u.last_seen,last_ping:null,online:false});
+      users.push({pinned:u.pinned_name||null,id:'n'+crypto.createHash('sha256').update(String(u.name).toLowerCase()).digest('hex').slice(0,16),name:u.name,history:[{name:u.name,at:u.first_seen}],installed:u.installed,last_mode:u.last_mode,last_source:u.last_source,entries:u.entries,first_seen:u.first_seen,last_seen:u.last_seen,last_ping:null,online:false});
     });
     users.sort(function(a,b){return new Date(b.last_seen)-new Date(a.last_seen)});
     res.json({ok:true,users:users.slice(0,500)});
   }catch(e){res.status(502).json({ok:false,error:'users_unavailable'});}
+});
+
+// POST /api/registered-users/pin {p,id,pinned} — تثبيت اسم يختاره مالك
+// للشخص في «المستخدمون» أو تعديله/إلغاؤه (pinned فارغ = إلغاء). مالك فقط
+// بعد تحقق كلمة سر لوحة الألعاب خادمياً، ومن أصل الألعاب فقط.
+app.options('/api/registered-users/pin',(req,res)=>{
+  if(req.headers.origin==='https://games-one-ashen.vercel.app'){res.setHeader('Access-Control-Allow-Origin',req.headers.origin);res.setHeader('Access-Control-Allow-Methods','POST');res.setHeader('Access-Control-Allow-Headers','Content-Type');res.setHeader('Vary','Origin');}
+  res.status(204).end();
+});
+app.post('/api/registered-users/pin',async(req,res)=>{
+  if(req.headers.origin!=='https://games-one-ashen.vercel.app')return res.status(403).json({ok:false});
+  res.setHeader('Access-Control-Allow-Origin',req.headers.origin);res.setHeader('Vary','Origin');res.setHeader('Cache-Control','no-store');
+  if(liveRateLimited('registered-users-pin:'+clientIp(req),20))return res.status(429).json({ok:false,error:'rate_limited'});
+  const pw=String((req.body&&req.body.p)||'');
+  const id=String((req.body&&req.body.id)||'');
+  if(!pw||pw.length>200||!/^[dn][0-9a-f]{16}$/.test(id))return res.status(403).json({ok:false});
+  const pinned=cleanVisitorName(req.body&&req.body.pinned);
+  try{
+    const chk=await fetch(GAMES_SB_URL+'/rest/v1/rpc/chk',{method:'POST',signal:AbortSignal.timeout(8000),headers:{apikey:GAMES_SB_KEY,Authorization:'Bearer '+GAMES_SB_KEY,'Content-Type':'application/json'},body:JSON.stringify({p:pw})});
+    if(!chk.ok||(await chk.json())!==true)return res.status(403).json({ok:false});
+    if(!process.env.DATABASE_URL)return res.status(502).json({ok:false});
+    await ensureLiveTables();
+    const crypto=require('crypto');
+    const hash=function(v){return crypto.createHash('sha256').update(v).digest('hex').slice(0,16)};
+    if(id[0]==='d'){
+      const rows=await getPgPool().query('SELECT device_key FROM public.registered_devices');
+      const row=rows.rows.find(function(r){return hash(r.device_key)===id.slice(1)});
+      if(!row)return res.status(404).json({ok:false});
+      await getPgPool().query('UPDATE public.registered_devices SET pinned_name=$2 WHERE device_key=$1',[row.device_key,pinned]);
+    }else{
+      const rows=await getPgPool().query('SELECT name_key FROM public.registered_users');
+      const row=rows.rows.find(function(r){return hash(String(r.name_key))===id.slice(1)});
+      if(!row)return res.status(404).json({ok:false});
+      await getPgPool().query('UPDATE public.registered_users SET pinned_name=$2 WHERE name_key=$1',[row.name_key,pinned]);
+    }
+    res.json({ok:true,pinned:pinned});
+  }catch(e){res.status(502).json({ok:false,error:'pin_unavailable'});}
 });
 
 // GET /api/owner-messages?conversationId=<uuid>
