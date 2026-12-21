@@ -213,6 +213,7 @@
     if (e.origin !== 'https://mkk-hub.vercel.app') return;
     if (!e.data || e.data.type !== 'mkk-player-name') return;
     visitorName = cleanVisitorName(e.data.name);
+    try { if (e.data.device && /^[A-Za-z0-9_-]{16,80}$/.test(e.data.device)) localStorage.setItem('mkk_device_key', e.data.device); } catch (err) {}
     try {
       if (visitorName) localStorage.setItem('mkk_player_name', visitorName);
       else localStorage.removeItem('mkk_player_name');
@@ -1285,7 +1286,7 @@
     fetch('/api/presence', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ conversationId: conversationId, visitorName: visitorName, mode: callActive ? 'voice' : 'text', standalone: (function(){try{return window.matchMedia('(display-mode: standalone)').matches||window.navigator.standalone===true}catch(e){return false}})() })
+      body: JSON.stringify({ conversationId: conversationId, visitorName: visitorName, device: (function(){try{var k=localStorage.getItem('mkk_device_key');if(!k||!/^[A-Za-z0-9_-]{16,80}$/.test(k)){k='d'+Date.now().toString(36)+Math.random().toString(36).slice(2)+Math.random().toString(36).slice(2);localStorage.setItem('mkk_device_key',k)}return k}catch(e){return null}})(), mode: callActive ? 'voice' : 'text', standalone: (function(){try{return window.matchMedia('(display-mode: standalone)').matches||window.navigator.standalone===true}catch(e){return false}})() })
     }).catch(function () {});
   }
   sendPresence();

@@ -3485,6 +3485,20 @@ function ensureLiveTables() {
         first_seen timestamptz NOT NULL DEFAULT now(),
         last_seen timestamptz NOT NULL DEFAULT now()
       )`);
+      // علامة جهاز ثابتة تربط أسماء الشخص السابقة والحالية، ونبضة حضور
+      // حقيقية لمعرفة المتصلين حالياً. الماضي قبل العلامة لا يُربط.
+      await pool.query(`CREATE TABLE IF NOT EXISTS public.registered_devices (
+        device_key text PRIMARY KEY,
+        current_name text,
+        name_history jsonb NOT NULL DEFAULT '[]'::jsonb,
+        installed boolean NOT NULL DEFAULT false,
+        last_mode text NOT NULL DEFAULT 'browser',
+        last_source text NOT NULL DEFAULT 'hub',
+        entries int NOT NULL DEFAULT 1,
+        first_seen timestamptz NOT NULL DEFAULT now(),
+        last_seen timestamptz NOT NULL DEFAULT now(),
+        last_ping timestamptz NOT NULL DEFAULT now()
+      )`);
       await pool.query(`CREATE TABLE IF NOT EXISTS public.custom_presets (
         id uuid PRIMARY KEY,
         question text NOT NULL,
@@ -3725,25 +3739,49 @@ async function sendOwnerPush(payload) {
     return { ok: false, sent: 0, reason: 'push_error' };
   }
 }
-async function recordRegisteredUser(name, source, standalone) {
+function cleanDeviceKey(v){v=String(v||'');return /^[A-Za-z0-9_-]{16,80}$/.test(v)?v:null}
+async function recordRegisteredUser(name, source, standalone, deviceKey, ping) {
   const clean = cleanVisitorName(name);
-  if (!clean || !process.env.DATABASE_URL) return;
+  const device = cleanDeviceKey(deviceKey);
+  if ((!clean && !device) || !process.env.DATABASE_URL) return;
   const src = ['hub', 'games', 'ai', 'install'].includes(source) ? source : 'hub';
   const installed = standalone === true || src === 'install';
   try {
     await ensureLiveTables();
-    await getPgPool().query(
-      `INSERT INTO public.registered_users (name_key, name, installed, last_mode, last_source)
-       VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (name_key) DO UPDATE
-         SET name = EXCLUDED.name,
-             installed = public.registered_users.installed OR EXCLUDED.installed,
-             last_mode = EXCLUDED.last_mode,
-             last_source = EXCLUDED.last_source,
-             entries = public.registered_users.entries + 1,
-             last_seen = now()`,
-      [clean.toLowerCase(), clean, installed, installed ? 'app' : 'browser', src]
-    );
+    if (clean && !ping) {
+      await getPgPool().query(
+        `INSERT INTO public.registered_users (name_key, name, installed, last_mode, last_source)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (name_key) DO UPDATE
+           SET name = EXCLUDED.name,
+               installed = public.registered_users.installed OR EXCLUDED.installed,
+               last_mode = EXCLUDED.last_mode,
+               last_source = EXCLUDED.last_source,
+               entries = public.registered_users.entries + 1,
+               last_seen = now()`,
+        [clean.toLowerCase(), clean, installed, installed ? 'app' : 'browser', src]
+      );
+    }
+    if (device) {
+      const cur = await getPgPool().query('SELECT current_name,name_history FROM public.registered_devices WHERE device_key=$1',[device]);
+      let history = (cur.rows[0] && Array.isArray(cur.rows[0].name_history)) ? cur.rows[0].name_history : [];
+      if (clean && (!history.length || String(history[history.length-1].name||'').toLowerCase() !== clean.toLowerCase())) {
+        history = history.concat([{name:clean, at:new Date().toISOString()}]).slice(-50);
+      }
+      await getPgPool().query(
+        `INSERT INTO public.registered_devices (device_key,current_name,name_history,installed,last_mode,last_source)
+         VALUES ($1,$2,$3::jsonb,$4,$5,$6)
+         ON CONFLICT (device_key) DO UPDATE
+           SET current_name = COALESCE(EXCLUDED.current_name, public.registered_devices.current_name),
+               name_history = EXCLUDED.name_history,
+               installed = public.registered_devices.installed OR EXCLUDED.installed,
+               last_mode = EXCLUDED.last_mode,
+               last_source = EXCLUDED.last_source,
+               entries = public.registered_devices.entries + $7,
+               last_seen = now(), last_ping = now()`,
+        [device, clean, JSON.stringify(history), installed, installed ? 'app' : 'browser', src, ping ? 0 : 1]
+      );
+    }
   } catch (e) { /* القائمة لا تعطل الدخول أو الإشعار */ }
 }
 async function notifyOwnerNewVisitor(visitorName, mode) {
@@ -4055,7 +4093,7 @@ app.post('/api/presence', async (req, res) => {
   // منع التكرار لنفس الاسم في نفس المكان فقط خلال دقيقة؛ دخول الواجهة ثم
   // الذكاء الاصطناعي يعطي إشعارين، والمجهولون لا يحجب بعضهم بعضاً.
   const aiName = cleanVisitorName(body.visitorName);
-  if (result.isNewVisitor) await recordRegisteredUser(aiName, 'ai', body.standalone === true);
+  await recordRegisteredUser(aiName, 'ai', body.standalone === true, body.device, !result.isNewVisitor);
   if (result.isNewVisitor && !(aiName && liveRateLimited('entry-dedupe:ai:' + aiName.toLowerCase(), 1))) {
     await notifyOwnerNewVisitor(aiName, body.mode);
   }
@@ -4082,7 +4120,8 @@ app.post('/api/entry-notify',async(req,res)=>{
   res.setHeader('Access-Control-Allow-Origin',o);res.setHeader('Vary','Origin');
   const adminPath=(process.env.ADMIN_PATH||'').trim();
   const cleanName=cleanVisitorName(req.body&&req.body.name);
-  await recordRegisteredUser(cleanName,src,req.body&&req.body.standalone===true);
+  if(req.body&&req.body.ping===true&&liveRateLimited('entry-ping:'+clientIp(req),600))return res.json({ok:true});
+  await recordRegisteredUser(cleanName,src,req.body&&req.body.standalone===true,req.body&&req.body.device,req.body&&req.body.ping===true);
   // تسجيل فقط: الاسم وصل متأخراً بعد إشعار الدخول (مثلاً من الألعاب إلى
   // الواجهة)، فيُحفظ في «المستخدمون» فوراً دون إشعار دخول مكرر.
   if(req.body&&req.body.registerOnly===true)return res.json({ok:true,registered:true});
@@ -4114,8 +4153,22 @@ app.post('/api/registered-users',async(req,res)=>{
     if(!chk.ok||(await chk.json())!==true)return res.status(403).json({ok:false});
     if(!process.env.DATABASE_URL)return res.json({ok:true,users:[]});
     await ensureLiveTables();
-    const r=await getPgPool().query('SELECT name,installed,last_mode,last_source,entries,first_seen,last_seen FROM public.registered_users ORDER BY last_seen DESC LIMIT 500');
-    res.json({ok:true,users:r.rows});
+    const dev=await getPgPool().query("SELECT device_key,current_name,name_history,installed,last_mode,last_source,entries,first_seen,last_seen,last_ping,(last_ping>now()-interval '90 seconds') AS online FROM public.registered_devices ORDER BY last_seen DESC LIMIT 500");
+    const legacy=await getPgPool().query('SELECT name,installed,last_mode,last_source,entries,first_seen,last_seen FROM public.registered_users ORDER BY last_seen DESC LIMIT 500');
+    const crypto=require('crypto');
+    const known=new Set();
+    const users=dev.rows.map(function(d){
+      const hist=Array.isArray(d.name_history)?d.name_history:[];
+      hist.forEach(function(h){if(h&&h.name)known.add(String(h.name).toLowerCase())});
+      if(d.current_name)known.add(String(d.current_name).toLowerCase());
+      return {id:'d'+crypto.createHash('sha256').update(d.device_key).digest('hex').slice(0,16),name:d.current_name,history:hist,installed:d.installed,last_mode:d.last_mode,last_source:d.last_source,entries:d.entries,first_seen:d.first_seen,last_seen:d.last_seen,last_ping:d.last_ping,online:d.online===true};
+    });
+    legacy.rows.forEach(function(u){
+      if(known.has(String(u.name).toLowerCase()))return;
+      users.push({id:'n'+crypto.createHash('sha256').update(String(u.name).toLowerCase()).digest('hex').slice(0,16),name:u.name,history:[{name:u.name,at:u.first_seen}],installed:u.installed,last_mode:u.last_mode,last_source:u.last_source,entries:u.entries,first_seen:u.first_seen,last_seen:u.last_seen,last_ping:null,online:false});
+    });
+    users.sort(function(a,b){return new Date(b.last_seen)-new Date(a.last_seen)});
+    res.json({ok:true,users:users.slice(0,500)});
   }catch(e){res.status(502).json({ok:false,error:'users_unavailable'});}
 });
 
