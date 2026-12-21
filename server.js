@@ -4001,7 +4001,9 @@ app.post('/api/presence', async (req, res) => {
   const body = req.body || {};
   const conversationId = String(body.conversationId || '');
   if (!UUID_RE.test(conversationId)) return res.status(400).json({ ok: false, error: 'invalid_conversation' });
-  if (liveRateLimited('presence:' + clientIp(req), 60)) return res.status(429).json({ ok: false, error: 'rate_limited' });
+  // حد مرتفع للنبضات فقط حتى لا يُحجب إشعار دخول حقيقي عند دخول جماعة
+  // من نفس الشبكة (طلب مالك 2026-12-21: بلا حد لإشعارات الدخول).
+  if (liveRateLimited('presence:' + clientIp(req), 600)) return res.status(429).json({ ok: false, error: 'rate_limited' });
   const hint = visitorHintFromReq(req);
   const result = await recordPresence(
     conversationId,
@@ -4016,7 +4018,12 @@ app.post('/api/presence', async (req, res) => {
       [conversationId, hint]
     )).catch(() => {});
   }
-  if (result.isNewVisitor) await notifyOwnerNewVisitor(cleanVisitorName(body.visitorName), body.mode);
+  // منع التكرار لنفس الاسم في نفس المكان فقط خلال دقيقة؛ دخول الواجهة ثم
+  // الذكاء الاصطناعي يعطي إشعارين، والمجهولون لا يحجب بعضهم بعضاً.
+  const aiName = cleanVisitorName(body.visitorName);
+  if (result.isNewVisitor && !(aiName && liveRateLimited('entry-dedupe:ai:' + aiName.toLowerCase(), 1))) {
+    await notifyOwnerNewVisitor(aiName, body.mode);
+  }
   res.json({ ok: result.ok, saved: result.saved, reason: result.reason });
 });
 
