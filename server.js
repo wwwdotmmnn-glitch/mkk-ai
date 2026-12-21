@@ -1370,7 +1370,7 @@ async function deleteCustomPreset(id) {
 }
 
 function cleanVisitorName(v) {
-  const n = String(v || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
+  const n = String(v || '').replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
   return n || null;
 }
 
@@ -3716,7 +3716,7 @@ async function notifyOwnerNewVisitor(visitorName, mode) {
   const adminPath = (process.env.ADMIN_PATH || '').trim();
   return sendOwnerPush({
     title: '🔴 زائر جديد في mkk Ai',
-    body: (visitorName ? String(visitorName).slice(0, 60) + ' دخل الآن' : 'دخل زائر الآن')
+    body: 'دخل ' + (cleanVisitorName(visitorName) || 'شخص') + ' إلى الذكاء الاصطناعي'
       + (mode === 'voice' ? ' — دردشة صوتية' : ''),
     url: /^[A-Za-z0-9_-]{6,64}$/.test(adminPath) ? '/' + adminPath + '/' : '/',
     tag: 'mkk-new-visitor-' + Date.now(),
@@ -4005,7 +4005,7 @@ app.post('/api/presence', async (req, res) => {
   const hint = visitorHintFromReq(req);
   const result = await recordPresence(
     conversationId,
-    body.visitorName ? String(body.visitorName).slice(0, 80) : null,
+    cleanVisitorName(body.visitorName),
     body.mode,
     hint
   );
@@ -4016,12 +4016,13 @@ app.post('/api/presence', async (req, res) => {
       [conversationId, hint]
     )).catch(() => {});
   }
-  if (result.isNewVisitor) await notifyOwnerNewVisitor(body.visitorName, body.mode);
+  if (result.isNewVisitor) await notifyOwnerNewVisitor(cleanVisitorName(body.visitorName), body.mode);
   res.json({ ok: result.ok, saved: result.saved, reason: result.reason });
 });
 
-// POST /api/entry-notify {source:'games'|'hub'} — إشعار مالك عند دخول
-// صفحة الألعاب أو واجهة hub، من مصدريهما فقط وبمعدل محدود.
+// POST /api/entry-notify {source:'games'|'hub'|'install',name?} — إشعار
+// مالك عند دخول الألعاب أو الواجهة أو تثبيت التطبيق، بالاسم المحفوظ إن
+// وجد وإلا «شخص»، من مصدريهما فقط وبمعدل محدود والاسم منظّف خادمياً.
 const ENTRY_ORIGINS={'https://games-one-ashen.vercel.app':'games','https://mkk-hub.vercel.app':'hub'};
 app.options('/api/entry-notify',(req,res)=>{
   const o=req.headers.origin;
@@ -4029,12 +4030,17 @@ app.options('/api/entry-notify',(req,res)=>{
   res.status(204).end();
 });
 app.post('/api/entry-notify',async(req,res)=>{
-  const o=req.headers.origin, src=ENTRY_ORIGINS[o];
-  if(!src||(req.body&&req.body.source)!==src)return res.status(403).json({ok:false});
+  const o=req.headers.origin, originSrc=ENTRY_ORIGINS[o];
+  const wanted=req.body&&req.body.source;
+  const src=(wanted==='install'&&originSrc==='hub')?'install':originSrc;
+  if(!originSrc||wanted!==src)return res.status(403).json({ok:false});
   res.setHeader('Access-Control-Allow-Origin',o);res.setHeader('Vary','Origin');
   if(liveRateLimited('entry:'+src+':'+clientIp(req),5))return res.status(429).json({ok:false});
   const adminPath=(process.env.ADMIN_PATH||'').trim();
-  await sendOwnerPush({title:src==='games'?'🎮 دخول إلى ألعاب مالك':'🏠 دخول إلى واجهة mkk الرئيسية',body:'دخل شخص الآن',url:/^[A-Za-z0-9_-]{6,64}$/.test(adminPath)?'/'+adminPath+'/':'/',tag:'mkk-entry-'+src+'-'+Date.now()});
+  const who=cleanVisitorName(req.body&&req.body.name)||'شخص';
+  const title=src==='games'?'🎮 دخول إلى ألعاب مالك':src==='install'?'📲 تثبيت تطبيق mkk':'🏠 دخول إلى واجهة mkk الرئيسية';
+  const body=src==='games'?'دخل '+who+' إلى الألعاب':src==='install'?'ثبّت '+who+' التطبيق':'دخل '+who+' إلى الواجهة الرئيسية';
+  await sendOwnerPush({title:title,body:body,url:/^[A-Za-z0-9_-]{6,64}$/.test(adminPath)?'/'+adminPath+'/':'/',tag:'mkk-entry-'+src+'-'+Date.now()});
   res.json({ok:true});
 });
 

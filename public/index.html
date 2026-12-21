@@ -207,11 +207,16 @@
     v = String(v || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
     return v || null;
   }
-  try { visitorName = cleanVisitorName(new URLSearchParams(location.search).get('player')); } catch (e) {}
+  try { visitorName = cleanVisitorName(new URLSearchParams(location.search).get('player')) || cleanVisitorName(localStorage.getItem('mkk_player_name')); } catch (e) {}
+  try { if (visitorName) localStorage.setItem('mkk_player_name', visitorName); } catch (e) {}
   window.addEventListener('message', function (e) {
     if (e.origin !== 'https://mkk-hub.vercel.app') return;
     if (!e.data || e.data.type !== 'mkk-player-name') return;
     visitorName = cleanVisitorName(e.data.name);
+    try {
+      if (visitorName) localStorage.setItem('mkk_player_name', visitorName);
+      else localStorage.removeItem('mkk_player_name');
+    } catch (err) {}
   });
   var history = [];
   // لهجة المحادثة الثابتة: طلب الزائر الصريح يطبق فوراً ويستمر حتى
