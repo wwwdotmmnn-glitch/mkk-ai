@@ -4083,6 +4083,9 @@ app.post('/api/entry-notify',async(req,res)=>{
   const adminPath=(process.env.ADMIN_PATH||'').trim();
   const cleanName=cleanVisitorName(req.body&&req.body.name);
   await recordRegisteredUser(cleanName,src,req.body&&req.body.standalone===true);
+  // تسجيل فقط: الاسم وصل متأخراً بعد إشعار الدخول (مثلاً من الألعاب إلى
+  // الواجهة)، فيُحفظ في «المستخدمون» فوراً دون إشعار دخول مكرر.
+  if(req.body&&req.body.registerOnly===true)return res.json({ok:true,registered:true});
   if(cleanName&&liveRateLimited('entry-dedupe:'+src+':'+cleanName.toLowerCase(),1))return res.json({ok:true,deduped:true});
   const who=cleanName||'شخص';
   const title=src==='games'?'🎮 دخول إلى ألعاب مالك':src==='install'?'📲 تثبيت تطبيق mkk':'🏠 دخول إلى واجهة mkk الرئيسية';
