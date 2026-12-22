@@ -3917,6 +3917,67 @@ async function notifyOwnerExit(who,source){
   const title=source==='games'?'🚪 خروج من ألعاب مالك':source==='ai'?'🚪 خروج من mkk Ai':source==='work'?'🚪 خروج من موقع الشغل':'🚪 خروج من واجهة mkk الرئيسية';
   await sendOwnerPush({title:title,body:'خرج '+who+' من '+place,url:/^[A-Za-z0-9_-]{6,64}$/.test(adminPath)?'/'+adminPath+'/':'/',tag:'mkk-exit-'+source+'-'+Date.now()});
 }
+// عمر آخر نبضة للجهاز بالثواني (null إن لا جهاز/لا قاعدة). النبضة كل
+// 30 ثانية في الواجهة/الألعاب/الشغل و12 في الذكاء، فتحديث الصفحة وهو
+// ما زال داخلاً يبقيها حديثة، وانقطاعها دقيقة (نبضتان ضائعتان) خروج.
+async function devicePingAgeSeconds(device){
+  try{
+    const d=cleanDeviceKey(device);
+    if(!d||!process.env.DATABASE_URL)return null;
+    await ensureLiveTables();
+    const r=await getPgPool().query('SELECT EXTRACT(EPOCH FROM (now()-last_ping)) AS age FROM public.registered_devices WHERE device_key=$1',[d]);
+    return r.rows.length?Number(r.rows[0].age):null;
+  }catch(e){return null}
+}
+// خروج احتياطي (طلب مالك 2026-12-22): إن ضاع طلب الخروج لحظة إغلاق
+// المتصفح/قتل الصفحة، وانقطعت نبضة الشخص دقيقة كاملة وهو غير موجود لا
+// بالواجهة ولا الألعاب ولا الذكاء ولا الشغل، يُسجَّل خروجه من كل مكان
+// آخر حدثه دخول ويُشعَر مالك به (بمفاتيح إشعارات كل موقع). لا خروج
+// ونبضته تصل. يُستدعى دورياً ومع طلبات الحضور/الدخول؛ قفل استشاري
+// يمنع تكراره بين نسخ الخادم. العالق منذ أكثر من ساعتين (قبل هذا
+// الإصلاح) يُنظَّف سجلّه صامتاً بلا إشعار متأخر.
+let staleExitSweepAt=0;
+async function sweepStaleExits(force){
+  const now=Date.now();
+  if(!process.env.DATABASE_URL||(!force&&now-staleExitSweepAt<10000))return;
+  staleExitSweepAt=now;
+  let client=null;
+  const exits=[];
+  try{
+    await ensureLiveTables();
+    client=await getPgPool().connect();
+    await client.query('BEGIN');
+    const lock=await client.query("SELECT pg_try_advisory_xact_lock(hashtext('mkk-stale-exit-sweep')) AS ok");
+    if(lock.rows[0]&&lock.rows[0].ok){
+      const r=await client.query(
+        `SELECT d.device_key, a.source,
+                EXTRACT(EPOCH FROM (now()-d.last_ping)) AS ping_age
+           FROM public.registered_devices d
+           JOIN LATERAL (
+             SELECT DISTINCT ON (source) source, event
+               FROM public.registered_activity
+              WHERE device_key=d.device_key AND source IN ('hub','games','ai','work')
+              ORDER BY source, at DESC, id DESC
+           ) a ON a.event='enter'
+          WHERE d.last_ping < now() - interval '60 seconds'
+          ORDER BY d.last_ping ASC
+          LIMIT 40`);
+      for(const row of r.rows){
+        await client.query('INSERT INTO public.registered_activity (device_key,event,source) VALUES ($1,$2,$3)',[row.device_key,'exit',row.source]);
+        await client.query("UPDATE public.registered_devices SET last_event='exit',last_event_at=now() WHERE device_key=$1",[row.device_key]);
+        if(Number(row.ping_age)<=7200)exits.push(row);
+      }
+    }
+    await client.query('COMMIT');
+  }catch(e){
+    if(client)await client.query('ROLLBACK').catch(()=>{});
+  }finally{
+    if(client)client.release();
+  }
+  for(const row of exits.slice(0,20)){
+    await notifyOwnerExit(await pinnedOrCurrentName(row.device_key,null),row.source);
+  }
+}
 async function recordPresence(conversationId, visitorName, mode, visitorHint) {
   if (!process.env.DATABASE_URL) return { ok: true, saved: false, reason: 'database_not_configured' };
   try {
@@ -4206,8 +4267,9 @@ app.post('/api/presence', async (req, res) => {
     if(!duplicateExit) await notifyOwnerExit(await pinnedOrCurrentName(dev,cleanVisitorName(body.visitorName)),'ai');
     return res.json({ ok:true, device:dev });
   }
+  if(body.event==='enter')await sweepStaleExits().catch(()=>{});else sweepStaleExits().catch(()=>{});
   const isReenter=body.event==='enter'&&body.reenter===true;
-  const prevAiEvent=isReenter?await lastActivityEvent(body.device,'ai'):null;
+  const prevAiEvent=await lastActivityEvent(body.device,'ai');
   const result = await recordPresence(
     conversationId,
     cleanVisitorName(body.visitorName),
@@ -4224,7 +4286,10 @@ app.post('/api/presence', async (req, res) => {
   // منع التكرار لنفس الاسم في نفس المكان فقط خلال دقيقة؛ دخول الواجهة ثم
   // الذكاء الاصطناعي يعطي إشعارين، والمجهولون لا يحجب بعضهم بعضاً.
   const aiName = cleanVisitorName(body.visitorName);
-  const duplicateReenter=isReenter&&prevAiEvent==='enter';
+  // تحديث صفحة الذكاء وهو ما زال داخلاً (نبضة حديثة وآخر حدث دخول) لا
+  // يعطي إشعار دخول مكرراً ولا سجل دخول ثانياً؛ الاستخدام لا يتغير.
+  const refreshDuplicate=!isReenter&&prevAiEvent==='enter'&&((await devicePingAgeSeconds(body.device))??999)<=45;
+  const duplicateReenter=(isReenter&&prevAiEvent==='enter')||refreshDuplicate;
   const canonDevice = await recordRegisteredUser(aiName, 'ai', body.standalone === true, body.device, duplicateReenter||!result.isNewVisitor, {fp:body.fp,label:body.label,event:duplicateReenter?null:((result.isNewVisitor||body.event==='enter')?'enter':null)});
   // العودة بعد غياب الشاشة (قفل/رئيسية/تطبيق آخر/تبويب آخر) دخول جديد
   // يصل فوراً ولو خلال دقيقة؛ والدخول الأول يبقى بمنع تكرار الدقيقة.
@@ -4258,8 +4323,16 @@ app.post('/api/entry-notify',async(req,res)=>{
   if(req.body&&req.body.ping===true&&liveRateLimited('entry-ping:'+clientIp(req),600))return res.json({ok:true});
   const isExit=req.body&&req.body.event==='exit';
   const isReenter=req.body&&req.body.event==='enter'&&req.body.reenter===true;
-  const prevEvent=(isExit||isReenter)?await lastActivityEvent(req.body&&req.body.device,src):null;
-  const duplicateEvent=(isExit&&prevEvent==='exit')||(isReenter&&prevEvent==='enter');
+  const isPlainEnter=!isExit&&!isReenter&&src!=='install'&&!(req.body&&req.body.ping===true)&&!(req.body&&req.body.registerOnly===true);
+  // خروج احتياطي لمن انقطعت نبضته دقيقة وضاع خروج إغلاقه، قبل معالجة
+  // هذا الطلب حتى لا يسبق دخولٌ جديد خروجَه الضائع.
+  await sweepStaleExits().catch(()=>{});
+  const prevEvent=(isExit||isReenter||isPlainEnter)?await lastActivityEvent(req.body&&req.body.device,src):null;
+  // تحديث الصفحة/إعادة فتحها وهو ما زال داخلاً (نبضته حديثة وآخر حدثه
+  // في هذا المكان دخول) لا يعطي إشعار دخول مكرراً؛ الشخص نفسه لا يُمنع
+  // ولا يتغير استخدامه، الإشعار المكرر فقط يُحجب.
+  const refreshDuplicate=isPlainEnter&&prevEvent==='enter'&&((await devicePingAgeSeconds(req.body&&req.body.device))??999)<=45;
+  const duplicateEvent=(isExit&&prevEvent==='exit')||(isReenter&&prevEvent==='enter')||refreshDuplicate;
   const canonDevice=await recordRegisteredUser(cleanName,src,req.body&&req.body.standalone===true,req.body&&req.body.device,duplicateEvent||(req.body&&req.body.ping===true)||isExit,{fp:req.body&&req.body.fp,label:req.body&&req.body.label,event:duplicateEvent?null:(isExit?'exit':((req.body&&req.body.ping===true)||(req.body&&req.body.registerOnly===true)?null:'enter'))});
   if(isExit){
     if(!duplicateEvent)await notifyOwnerExit(await pinnedOrCurrentName(canonDevice,cleanName),src);
@@ -6905,6 +6978,9 @@ app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.ht
 // تحميل إعدادات مالك من قاعدة البيانات في الخلفية عند بدء كل نسخة خادم،
 // حتى تطبَّق تعديلاته من أول طلب تقريباً دون إبطاء أي رد.
 if (process.env.DATABASE_URL) { refreshSettings(); hbPurgeLegacyAuditTable(); }
+// فحص الخروج الاحتياطي دورياً ما دامت نسخة الخادم حية؛ وإن نامت
+// النسخة لعدم النشاط يعمل الفحص مع أول طلب حضور/دخول تالٍ.
+setInterval(() => { sweepStaleExits().catch(() => {}); }, 15000).unref?.();
 
 if (require.main === module) {
   app.listen(PORT, () => {
