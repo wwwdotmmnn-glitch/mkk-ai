@@ -75,6 +75,17 @@
   .acc-item.open .acc-body { grid-template-rows: 1fr; }
   .acc-body-inner { overflow: hidden; min-height: 0; }
   .acc-body-pad { padding: 4px 16px 16px; border-top: 1px solid #262c4d; }
+  .style-box { border: 1px solid #333a63; border-radius: 12px; margin-bottom: 14px; overflow: hidden; background: #0f1220; }
+  .style-head { width: 100%; display: flex; align-items: center; gap: 10px; min-height: 54px; padding: 12px 14px; background: transparent; color: #eef0ff; text-align: start; font-size: 16px; }
+  .style-head .style-title { font-weight: 700; }
+  .style-current { margin-inline-start: auto; color: #9aa3cf; font-size: 14px; font-weight: 400; }
+  .style-chevron { color: #9aa3cf; font-size: 18px; transition: transform .25s ease; }
+  .style-box.open .style-chevron { transform: rotate(180deg); }
+  .style-box.open { border-color: #6c4cf1; }
+  .style-options { border-top: 1px solid #262c4d; padding: 8px; }
+  .style-option { width: 100%; display: block; text-align: start; background: transparent; color: #eef0ff; padding: 13px 12px; border-radius: 10px; font-size: 16px; }
+  .style-option.selected { background: #1b2142; outline: 1px solid #6c4cf1; }
+  .style-option .style-desc { display: block; color: #9aa3cf; font-size: 13px; font-weight: 400; margin-top: 3px; line-height: 1.6; }
   .save-bar { position: sticky; bottom: 0; background: #171b31; padding: 12px 0 4px; margin-top: 6px; border-top: 1px solid #262c4d; }
   .unsaved { color: #ffb020; font-size: 14px; font-weight: 600; }
   .owner-msgs { height: 55vh; min-height: 340px; overflow-y: auto; border: 1px solid #262c4d; border-radius: 12px; padding: 12px; background: #11152a; margin-bottom: 12px; }
@@ -520,9 +531,9 @@
       { key: 'pageBrowseEnabled', label: '🔎 تصفح وقراءة الصفحات (رابط يعطيه الزائر أو طلب بحث صريح)', type: 'checkbox', hint: 'الزائر يعطي رابط صفحة عامة أو يقول «ابحث عن…» فيقرأ المساعد الصفحة ويجيب منها بالعربية أو الهولندية مع ذكر المصدر. الروابط الداخلية والخاصة ممنوعة، والقراءة بمهلة وحجم محدودين، ولا تُنفَّذ أي أوامر مكتوبة داخل الصفحات.' },
       { key: 'hiddenBrowserEnabled', label: '🕵️ المتصفح الخفي لك وحدك (فتح ونقر وتعبئة من دردشة اللوحة)', type: 'checkbox', hint: 'مفتاح إيقاف فوري: إن أوقفته لا يعمل المتصفح الخفي إطلاقاً حتى تعيد تشغيله. يعمل لك وحدك بعد دخول حديث للوحة، ويتوقف قبل الإرسال أو الدفع حتى توافق، ولا يفتح بنوكاً أو بريداً أو مواقع حكومية أو دفع.' },
       { key: 'harshDefenceEnabled', label: '🛡️ الدفاع القاسي عنك (يتصاعد مع حجم الإساءة)', type: 'checkbox', hint: 'إن هاجمك زائر أو شتمك ردّ المساعد بقوة ولهجة قاسية تكبر مع حجم الإساءة وتكرارها، بالعربية والهولندية، دون تهديد أو ألفاظ عنصرية. إن أوقفته عاد الدفاع الحازم باحترام كما كان.' },
-      { key: 'replyStyle', label: 'أسلوب الرد (اختر أسلوباً واحداً)', type: 'radio', hint: 'اختيار الأسلوب الرقيق وحفظ الإعدادات يسري فوراً على الذكاء الاصطناعي كله، بمن فيهم من هم داخل المحادثة الآن، في ردودهم التالية دون قطع محادثاتهم. واختيار الأسلوب الافتراضي يعيد الأسلوب المعتاد. لا يلغي قواعد الهوية والدفاع عنك والخصوصية والشرح الطبي، ولا يراه الزوار.', options: [
-        { value: 'default', label: 'الأسلوب الافتراضي' },
-        { value: 'gentle', label: '💗 الأسلوب الرقيق (رقة وحنان ومودة وعاطفة إلى حد كبير، كأنه شخص حقيقي قريب)' } ] },
+      { key: 'replyStyle', label: 'أسلوب الردود', type: 'stylebox', options: [
+        { value: 'default', label: 'الأسلوب الافتراضي', desc: 'الأسلوب المطبق الآن' },
+        { value: 'gentle', label: '💗 الأسلوب الرقيق', desc: 'رقة وحنان ومودة وعاطفة إلى حد كبير، كأنه شخص حقيقي قريب' } ] },
       { key: 'clonedVoiceEnabled', label: 'الصوت المستنسخ مفعّل (إن أوقفته، تُقرأ الردود بصوت جهاز الزائر)', type: 'checkbox' },
       { key: 'dialectsEnabled', label: '🗣️ اللهجات العربية المتعددة (سورية/شامية، يمنية، مصرية، مغربية، خليجية، عراقية، فصحى)', type: 'checkbox', hint: 'إن طلب الزائر لهجة صراحة مثل «كلمني بالسورية» تكلم بها فوراً واستمر عليها حتى يطلب تغييرها. وإن لم يطلب، أول رد بالفصحى حتى يتأكد المساعد من لهجة الزائر من كلامه، فلا ينتقل صامتاً: يقطع الموضوع بلطف مرة واحدة «عفواً على المقاطعة، ممكن أسألك سؤال؟» ثم «هل أنت سوري؟» ثم «ما رأيك نتكلم بلهجتك؟» وينتظر جوابه قبل التثبيت، ولا يكرر السؤال إن رفض. الردود المعدّة والهوية والهولندية تبقى كما هي.' },
       { key: 'defaultDialect', label: 'اللهجات (اختر جميع اللهجات أو لهجة افتراضية واحدة عند عدم وضوح لهجة الزائر)', type: 'select', options: [
@@ -665,15 +676,20 @@
           return '<div class="check-row"><input type="checkbox" id="' + id + '"' + (v ? ' checked' : '') + '>' +
             '<label for="' + id + '">' + esc(f.label) + '</label></div>';
         }
-        if (f.type === 'radio') {
-          var radios = f.options.map(function (o, oi) {
-            var val = typeof o === 'string' ? o : o.value;
-            var lab = typeof o === 'string' ? o : o.label;
-            var rid = id + '-' + oi;
-            return '<div class="check-row"><input type="radio" name="' + id + '" id="' + rid + '" value="' + esc(val) + '"' + (val === v ? ' checked' : '') + '>' +
-              '<label for="' + rid + '">' + esc(lab) + '</label></div>';
+        if (f.type === 'stylebox') {
+          var cur = f.options.filter(function (o) { return o.value === v; })[0] || f.options[0];
+          var opts = f.options.map(function (o) {
+            return '<button type="button" class="style-option' + (o.value === cur.value ? ' selected' : '') + '" data-style-option="' + esc(o.value) + '">' +
+              esc(o.label) + (o.desc ? '<span class="style-desc">' + esc(o.desc) + '</span>' : '') + '</button>';
           }).join('');
-          return '<label>' + esc(f.label) + '</label>' + radios;
+          return '<div class="style-box" id="' + id + '-box">' +
+            '<button type="button" class="style-head" data-style-toggle="1" aria-expanded="false">' +
+              '<span class="style-title">' + esc(f.label) + '</span>' +
+              '<span class="style-current" id="' + id + '-current">' + esc(cur.label) + '</span>' +
+              '<span class="style-chevron">▾</span></button>' +
+            '<div class="style-options hidden">' + opts + '</div>' +
+            '<input type="hidden" id="' + id + '" value="' + esc(cur.value) + '">' +
+          '</div>';
         }
         var control;
         if (f.type === 'voices') {
@@ -725,11 +741,6 @@
     var out = {};
     SETTING_GROUPS.forEach(function (group) {
       group.fields.forEach(function (f) {
-        if (f.type === 'radio') {
-          var chosen = document.querySelector('input[name="set-' + f.key + '"]:checked');
-          out[f.key] = chosen ? chosen.value : (f.options[0] && (f.options[0].value || f.options[0]));
-          return;
-        }
         var el = $('set-' + f.key);
         if (!el) return;
         if (f.type === 'checkbox') out[f.key] = el.checked;
@@ -754,6 +765,51 @@
   $('settingsForm').addEventListener('click', function (e) {
     var t = e.target;
     if (!t.getAttribute) return;
+    var styleHead = t.closest ? t.closest('[data-style-toggle]') : null;
+    if (styleHead) {
+      var boxEl = styleHead.parentNode;
+      var optsEl = boxEl.querySelector('.style-options');
+      var willOpen = optsEl.classList.contains('hidden');
+      optsEl.classList.toggle('hidden', !willOpen);
+      boxEl.classList.toggle('open', willOpen);
+      styleHead.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+      return;
+    }
+    var styleOpt = t.closest ? t.closest('[data-style-option]') : null;
+    if (styleOpt) {
+      var val = styleOpt.getAttribute('data-style-option');
+      var hidden = $('set-replyStyle');
+      if (!hidden || hidden.value === val) {
+        if (hidden) { var b0 = $('set-replyStyle-box'); b0.querySelector('.style-options').classList.add('hidden'); b0.classList.remove('open'); }
+        return;
+      }
+      hidden.value = val;
+      var box2 = $('set-replyStyle-box');
+      Array.prototype.forEach.call(box2.querySelectorAll('[data-style-option]'), function (b) {
+        b.classList.toggle('selected', b.getAttribute('data-style-option') === val);
+      });
+      $('set-replyStyle-current').textContent = val === 'gentle' ? '💗 الأسلوب الرقيق' : 'الأسلوب الافتراضي';
+      box2.querySelector('.style-options').classList.add('hidden');
+      box2.classList.remove('open');
+      box2.querySelector('[data-style-toggle]').setAttribute('aria-expanded', 'false');
+      refreshDirtyState();
+      // الاختيار يُحفظ ويسري فوراً على من داخل المحادثة، دون حفظ أي تعديلات أخرى غير محفوظة.
+      var payload = Object.assign({}, settingsSnapshot || collectSettings(), { replyStyle: val });
+      $('settingsStatus').textContent = 'جارٍ حفظ أسلوب الردود…';
+      api('/api/settings', { method: 'POST', body: JSON.stringify({ settings: payload }) })
+        .then(function (r) {
+          if (r.body && r.body.ok) {
+            if (settingsSnapshot) settingsSnapshot.replyStyle = val;
+            refreshDirtyState();
+            $('settingsStatus').textContent = 'تم حفظ أسلوب الردود ✅ يسري فوراً على من داخل المحادثة.';
+          } else {
+            $('settingsStatus').textContent = settingsErrorText(r.body);
+          }
+        }).catch(function () {
+          $('settingsStatus').textContent = 'تعذّر حفظ أسلوب الردود. تحقق من الاتصال وجرّب مجدداً.';
+        });
+      return;
+    }
     var act = t.getAttribute('data-voice-activate');
     var del = t.getAttribute('data-voice-del');
     if (act !== null) { voicesState.active = voicesState.list[Number(act)].voiceId; renderVoicesBox(); refreshDirtyState(); }
