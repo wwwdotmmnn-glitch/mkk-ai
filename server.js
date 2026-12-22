@@ -1041,6 +1041,12 @@ function defaultSettings() {
     hiddenBrowserEnabled: true, // مفتاح إيقاف المتصفح الخفي لمالك وحده (kill switch)
     dialectsEnabled: true, // لهجات عربية: طلب الزائر الصريح أولاً، وإلا اكتشاف لهجته من كلامه
     harshDefenceEnabled: true, // دفاع قاسٍ عن مالك يتصاعد مع حجم الإساءة؛ إيقافه يعيد الدفاع الحازم باحترام
+    // إشعارات الدخول والخروج لكل موقع وحده؛ الكل مفتوح افتراضياً، وإقفال
+    // واحد يوقف إشعارات دخوله وخروجه فقط ويبقى الباقي يعمل.
+    notifyHubEnabled: true,
+    notifyGamesEnabled: true,
+    notifyAiEnabled: true,
+    notifyWorkEnabled: true,
     replyStyle: 'default', // اختيار أسلوب واحد: default الافتراضي المختار الآن، أو gentle الرقيق الحنون العاطفي؛ مالك يختار من لوحته
     defaultDialect: 'all', // all = جميع اللهجات مفعلة حسب طلب الزائر ولهجته، وإلا لهجة افتراضية عند عدم الوضوح
     fillerEnabled: true, // عبارات ملء الانتظار في الدردشة الصوتية
@@ -1233,6 +1239,10 @@ function sanitizeSettings(input) {
   if ((err = bool('hiddenBrowserEnabled', 'المتصفح الخفي لمالك وحده'))) return { error: err };
   if ((err = bool('dialectsEnabled', 'اللهجات العربية المتعددة'))) return { error: err };
   if ((err = bool('harshDefenceEnabled', 'الدفاع القاسي عن مالك'))) return { error: err };
+  if ((err = bool('notifyHubEnabled', 'إشعارات الواجهة الرئيسية'))) return { error: err };
+  if ((err = bool('notifyGamesEnabled', 'إشعارات الألعاب'))) return { error: err };
+  if ((err = bool('notifyAiEnabled', 'إشعارات الذكاء الاصطناعي'))) return { error: err };
+  if ((err = bool('notifyWorkEnabled', 'إشعارات موقع الشغل'))) return { error: err };
   if ((err = str('replyStyle', 20, 'أسلوب الرد'))) return { error: err };
   if (!['default', 'gentle'].includes(out.replyStyle)) return { error: '«أسلوب الرد» غير معروف. اختر الأسلوب الافتراضي أو الأسلوب الرقيق.' };
   if ((err = str('defaultDialect', 20, 'اللهجة الافتراضية'))) return { error: err };
@@ -3792,7 +3802,7 @@ async function recordRegisteredUser(name, source, standalone, deviceKey, ping, o
   const label = cleanDeviceLabel(opts && opts.label);
   const event = ['enter','exit'].includes(opts && opts.event) ? opts.event : null;
   if ((!clean && !device) || !process.env.DATABASE_URL) return device;
-  const src = ['hub', 'games', 'ai', 'install'].includes(source) ? source : 'hub';
+  const src = ['hub', 'games', 'ai', 'work', 'install'].includes(source) ? source : 'hub';
   const installed = standalone === true || src === 'install';
   try {
     await ensureLiveTables();
@@ -3854,7 +3864,18 @@ async function recordRegisteredUser(name, source, standalone, deviceKey, ping, o
   } catch (e) { /* القائمة لا تعطل الدخول أو الإشعار */ }
   return device;
 }
+// مفتاح إشعارات كل موقع وحده من ضبط مالك؛ إقفاله يوقف إشعارات دخول
+// وخروج ذلك الموقع فقط (سجل الدخول والخروج يبقى كما هو)، والباقي يعمل.
+// إشعار تثبيت التطبيق يتبع مفتاح الواجهة الرئيسية.
+async function placeNotificationsEnabled(source) {
+  const settings = await freshSettingsForChat();
+  if (source === 'games') return settings.notifyGamesEnabled !== false;
+  if (source === 'ai') return settings.notifyAiEnabled !== false;
+  if (source === 'work') return settings.notifyWorkEnabled !== false;
+  return settings.notifyHubEnabled !== false; // hub + install
+}
 async function notifyOwnerNewVisitor(visitorName, mode) {
+  if (!(await placeNotificationsEnabled('ai'))) return { ok: true, sent: 0, reason: 'notifications_off' };
   const adminPath = (process.env.ADMIN_PATH || '').trim();
   return sendOwnerPush({
     title: '🔴 زائر جديد في mkk Ai',
@@ -3890,9 +3911,10 @@ async function lastActivityEvent(device,source){
   }catch(e){return null}
 }
 async function notifyOwnerExit(who,source){
+  if(!(await placeNotificationsEnabled(source)))return;
   const adminPath=(process.env.ADMIN_PATH||'').trim();
-  const place=source==='games'?'الألعاب':source==='ai'?'الذكاء الاصطناعي':'الواجهة الرئيسية';
-  const title=source==='games'?'🚪 خروج من ألعاب مالك':source==='ai'?'🚪 خروج من mkk Ai':'🚪 خروج من واجهة mkk الرئيسية';
+  const place=source==='games'?'الألعاب':source==='ai'?'الذكاء الاصطناعي':source==='work'?'موقع الشغل':'الواجهة الرئيسية';
+  const title=source==='games'?'🚪 خروج من ألعاب مالك':source==='ai'?'🚪 خروج من mkk Ai':source==='work'?'🚪 خروج من موقع الشغل':'🚪 خروج من واجهة mkk الرئيسية';
   await sendOwnerPush({title:title,body:'خرج '+who+' من '+place,url:/^[A-Za-z0-9_-]{6,64}$/.test(adminPath)?'/'+adminPath+'/':'/',tag:'mkk-exit-'+source+'-'+Date.now()});
 }
 async function recordPresence(conversationId, visitorName, mode, visitorHint) {
@@ -4218,7 +4240,7 @@ app.post('/api/presence', async (req, res) => {
 // الإشعارات (طلب مالك 2026-12-21: كل دخول حقيقي يصل حتى لو دخل كثيرون
 // بنفس اللحظة من نفس الشبكة)؛ فقط نفس الاسم+المصدر لا يتكرر خلال دقيقة،
 // والمجهولون لا يحجب بعضهم بعضاً.
-const ENTRY_ORIGINS={'https://games-one-ashen.vercel.app':'games','https://mkk-hub.vercel.app':'hub'};
+const ENTRY_ORIGINS={'https://games-one-ashen.vercel.app':'games','https://mkk-hub.vercel.app':'hub','https://mkk-services.vercel.app':'work'};
 app.options('/api/entry-notify',(req,res)=>{
   const o=req.headers.origin;
   if(ENTRY_ORIGINS[o]){res.setHeader('Access-Control-Allow-Origin',o);res.setHeader('Access-Control-Allow-Methods','POST');res.setHeader('Access-Control-Allow-Headers','Content-Type');res.setHeader('Vary','Origin');}
@@ -4227,7 +4249,7 @@ app.options('/api/entry-notify',(req,res)=>{
 app.post('/api/entry-notify',async(req,res)=>{
   const o=req.headers.origin, originSrc=ENTRY_ORIGINS[o];
   const wanted=req.body&&req.body.source;
-  const view=(originSrc==='hub'&&['games','ai'].includes(req.body&&req.body.view))?req.body.view:null;
+  const view=(originSrc==='hub'&&['games','ai','work'].includes(req.body&&req.body.view))?req.body.view:null;
   const src=(wanted==='install'&&originSrc==='hub')?'install':(view||originSrc);
   if(!originSrc||wanted!==(view?'hub':src))return res.status(403).json({ok:false});
   res.setHeader('Access-Control-Allow-Origin',o);res.setHeader('Vary','Origin');
@@ -4249,9 +4271,11 @@ app.post('/api/entry-notify',async(req,res)=>{
   if(req.body&&req.body.registerOnly===true)return res.json({ok:true,registered:true,device:canonDevice});
   const who=await pinnedOrCurrentName(canonDevice,cleanName);
   if(!(isReenter&&prevEvent==='exit')&&who!=='شخص'&&liveRateLimited('entry-dedupe:'+src+':'+who.toLowerCase(),1))return res.json({ok:true,deduped:true,device:canonDevice});
-  const title=src==='games'?'🎮 دخول إلى ألعاب مالك':src==='install'?'📲 تثبيت تطبيق mkk':'🏠 دخول إلى واجهة mkk الرئيسية';
-  const body=src==='games'?'دخل '+who+' إلى الألعاب':src==='install'?'ثبّت '+who+' التطبيق':'دخل '+who+' إلى الواجهة الرئيسية';
-  await sendOwnerPush({title:title,body:body,url:/^[A-Za-z0-9_-]{6,64}$/.test(adminPath)?'/'+adminPath+'/':'/',tag:'mkk-entry-'+src+'-'+Date.now()});
+  if(await placeNotificationsEnabled(src)){
+    const title=src==='games'?'🎮 دخول إلى ألعاب مالك':src==='install'?'📲 تثبيت تطبيق mkk':src==='work'?'🔧 دخول إلى موقع الشغل':'🏠 دخول إلى واجهة mkk الرئيسية';
+    const body=src==='games'?'دخل '+who+' إلى الألعاب':src==='install'?'ثبّت '+who+' التطبيق':src==='work'?'دخل '+who+' إلى موقع الشغل':'دخل '+who+' إلى الواجهة الرئيسية';
+    await sendOwnerPush({title:title,body:body,url:/^[A-Za-z0-9_-]{6,64}$/.test(adminPath)?'/'+adminPath+'/':'/',tag:'mkk-entry-'+src+'-'+Date.now()});
+  }
   res.json({ok:true,device:canonDevice});
 });
 
