@@ -4264,6 +4264,62 @@ app.post('/api/registered-users/pin',async(req,res)=>{
   }catch(e){res.status(502).json({ok:false,error:'pin_unavailable'});}
 });
 
+// POST /api/registered-users/delete {p,action,id} — مسح سجل الدخول
+// والخروج فقط (لشخص أو للكل) دون مسح المستخدمين، أو مسح مستخدم نفسه.
+// مالك فقط بعد تحقق كلمة سر لوحة الألعاب خادمياً، ومن أصل الألعاب فقط.
+app.options('/api/registered-users/delete',(req,res)=>{
+  if(req.headers.origin==='https://games-one-ashen.vercel.app'){res.setHeader('Access-Control-Allow-Origin',req.headers.origin);res.setHeader('Access-Control-Allow-Methods','POST');res.setHeader('Access-Control-Allow-Headers','Content-Type');res.setHeader('Vary','Origin');}
+  res.status(204).end();
+});
+app.post('/api/registered-users/delete',async(req,res)=>{
+  if(req.headers.origin!=='https://games-one-ashen.vercel.app')return res.status(403).json({ok:false});
+  res.setHeader('Access-Control-Allow-Origin',req.headers.origin);res.setHeader('Vary','Origin');res.setHeader('Cache-Control','no-store');
+  if(liveRateLimited('registered-users-delete:'+clientIp(req),20))return res.status(429).json({ok:false,error:'rate_limited'});
+  const pw=String((req.body&&req.body.p)||'');
+  const action=String((req.body&&req.body.action)||'');
+  const id=String((req.body&&req.body.id)||'');
+  if(!pw||pw.length>200)return res.status(403).json({ok:false});
+  if(action!=='clear-activity-all'&&!/^[dn][0-9a-f]{16}$/.test(id))return res.status(400).json({ok:false});
+  if(['clear-activity','clear-activity-all','delete-user'].indexOf(action)<0)return res.status(400).json({ok:false});
+  try{
+    const chk=await fetch(GAMES_SB_URL+'/rest/v1/rpc/chk',{method:'POST',signal:AbortSignal.timeout(8000),headers:{apikey:GAMES_SB_KEY,Authorization:'Bearer '+GAMES_SB_KEY,'Content-Type':'application/json'},body:JSON.stringify({p:pw})});
+    if(!chk.ok||(await chk.json())!==true)return res.status(403).json({ok:false});
+    if(!process.env.DATABASE_URL)return res.status(502).json({ok:false});
+    await ensureLiveTables();
+    const pool=getPgPool();
+    if(action==='clear-activity-all'){
+      const r=await pool.query('DELETE FROM public.registered_activity');
+      await pool.query('UPDATE public.registered_devices SET last_event=NULL,last_event_at=NULL');
+      return res.json({ok:true,cleared:r.rowCount});
+    }
+    const crypto=require('crypto');
+    const hash=function(v){return crypto.createHash('sha256').update(v).digest('hex').slice(0,16)};
+    if(id[0]==='d'){
+      const rows=await pool.query('SELECT device_key,current_name,name_history FROM public.registered_devices');
+      const row=rows.rows.find(function(r){return hash(r.device_key)===id.slice(1)});
+      if(!row)return res.status(404).json({ok:false});
+      if(action==='clear-activity'){
+        const r=await pool.query('DELETE FROM public.registered_activity WHERE device_key=$1',[row.device_key]);
+        await pool.query('UPDATE public.registered_devices SET last_event=NULL,last_event_at=NULL WHERE device_key=$1',[row.device_key]);
+        return res.json({ok:true,cleared:r.rowCount});
+      }
+      await pool.query('DELETE FROM public.registered_activity WHERE device_key=$1',[row.device_key]);
+      await pool.query('DELETE FROM public.registered_devices WHERE device_key=$1',[row.device_key]);
+      const names=new Set();
+      if(row.current_name)names.add(String(row.current_name).toLowerCase());
+      (Array.isArray(row.name_history)?row.name_history:[]).forEach(function(h){if(h&&h.name)names.add(String(h.name).toLowerCase())});
+      for(const n of names)await pool.query('DELETE FROM public.registered_users WHERE lower(name)=$1',[n]);
+      return res.json({ok:true,deleted:true});
+    }
+    const rows=await pool.query('SELECT name_key FROM public.registered_users');
+    const row=rows.rows.find(function(r){return hash(String(r.name_key))===id.slice(1)});
+    if(!row)return res.status(404).json({ok:false});
+    if(action==='clear-activity')return res.json({ok:true,cleared:0});
+    await pool.query('DELETE FROM public.registered_users WHERE name_key=$1',[row.name_key]);
+    return res.json({ok:true,deleted:true});
+  }catch(e){res.status(502).json({ok:false,error:'delete_unavailable'});}
+});
+
 // GET /api/owner-messages?conversationId=<uuid>
 // The visitor page polls this; only that exact conversation's clips are
 // returned, and each clip is delivered once.
