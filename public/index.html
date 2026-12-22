@@ -1292,8 +1292,8 @@
     }).then(function(r){return r.json()}).then(function(o){if(o&&o.device&&/^[A-Za-z0-9_-]{16,80}$/.test(o.device))try{localStorage.setItem('mkk_device_key',o.device)}catch(e){}}).catch(function () {});
   }
   window.addEventListener('pagehide', function () { sendPresence('exit'); });
-  sendPresence();
-  setInterval(sendPresence, 12000);
+  sendPresence('enter');
+  setInterval(function(){sendPresence();}, 12000);
 
   function playNextOwnerMessage() {
     if (ownerPlaying || !ownerQueue.length) return;

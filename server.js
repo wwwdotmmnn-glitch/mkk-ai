@@ -3865,6 +3865,36 @@ async function notifyOwnerNewVisitor(visitorName, mode) {
   });
 }
 
+async function pinnedOrCurrentName(canonDevice, cleanName) {
+  let pinnedName=null,currentName=null;
+  try{
+    if(process.env.DATABASE_URL&&canonDevice){
+      const pr=await getPgPool().query('SELECT pinned_name,current_name FROM public.registered_devices WHERE device_key=$1',[canonDevice]);
+      pinnedName=cleanVisitorName(pr.rows[0]&&pr.rows[0].pinned_name);
+      currentName=cleanVisitorName(pr.rows[0]&&pr.rows[0].current_name);
+    }
+    if(!pinnedName&&process.env.DATABASE_URL&&cleanName){
+      const pr=await getPgPool().query('SELECT pinned_name FROM public.registered_users WHERE name_key=$1',[cleanName.toLowerCase()]);
+      pinnedName=cleanVisitorName(pr.rows[0]&&pr.rows[0].pinned_name);
+    }
+  }catch(e){}
+  return pinnedName||cleanName||currentName||'شخص';
+}
+async function lastActivityEvent(device,source){
+  try{
+    const d=cleanDeviceKey(device);
+    if(!d||!process.env.DATABASE_URL)return null;
+    await ensureLiveTables();
+    const r=await getPgPool().query('SELECT event FROM public.registered_activity WHERE device_key=$1 AND source=$2 ORDER BY at DESC,id DESC LIMIT 1',[d,source]);
+    return r.rows[0]&&r.rows[0].event||null;
+  }catch(e){return null}
+}
+async function notifyOwnerExit(who,source){
+  const adminPath=(process.env.ADMIN_PATH||'').trim();
+  const place=source==='games'?'الألعاب':source==='ai'?'الذكاء الاصطناعي':'الواجهة الرئيسية';
+  const title=source==='games'?'🚪 خروج من ألعاب مالك':source==='ai'?'🚪 خروج من mkk Ai':'🚪 خروج من واجهة mkk الرئيسية';
+  await sendOwnerPush({title:title,body:'خرج '+who+' من '+place,url:/^[A-Za-z0-9_-]{6,64}$/.test(adminPath)?'/'+adminPath+'/':'/',tag:'mkk-exit-'+source+'-'+Date.now()});
+}
 async function recordPresence(conversationId, visitorName, mode, visitorHint) {
   if (!process.env.DATABASE_URL) return { ok: true, saved: false, reason: 'database_not_configured' };
   try {
@@ -4148,7 +4178,9 @@ app.post('/api/presence', async (req, res) => {
   if (liveRateLimited('presence:' + clientIp(req), 600)) return res.status(429).json({ ok: false, error: 'rate_limited' });
   const hint = visitorHintFromReq(req);
   if (body.event === 'exit') {
+    const prevEvent=await lastActivityEvent(body.device,'ai');
     const dev = await recordRegisteredUser(cleanVisitorName(body.visitorName), 'ai', body.standalone === true, body.device, true, {fp:body.fp,label:body.label,event:'exit'});
+    if(prevEvent!=='exit') await notifyOwnerExit(await pinnedOrCurrentName(dev,cleanVisitorName(body.visitorName)),'ai');
     return res.json({ ok:true, device:dev });
   }
   const result = await recordPresence(
@@ -4167,9 +4199,9 @@ app.post('/api/presence', async (req, res) => {
   // منع التكرار لنفس الاسم في نفس المكان فقط خلال دقيقة؛ دخول الواجهة ثم
   // الذكاء الاصطناعي يعطي إشعارين، والمجهولون لا يحجب بعضهم بعضاً.
   const aiName = cleanVisitorName(body.visitorName);
-  const canonDevice = await recordRegisteredUser(aiName, 'ai', body.standalone === true, body.device, !result.isNewVisitor, {fp:body.fp,label:body.label,event:result.isNewVisitor?'enter':null});
+  const canonDevice = await recordRegisteredUser(aiName, 'ai', body.standalone === true, body.device, !result.isNewVisitor, {fp:body.fp,label:body.label,event:(result.isNewVisitor||body.event==='enter')?'enter':null});
   if (result.isNewVisitor && !(aiName && liveRateLimited('entry-dedupe:ai:' + aiName.toLowerCase(), 1))) {
-    await notifyOwnerNewVisitor(aiName, body.mode);
+    await notifyOwnerNewVisitor(await pinnedOrCurrentName(canonDevice,aiName), body.mode);
   }
   res.json({ ok: result.ok, saved: result.saved, reason: result.reason, device: canonDevice });
 });
@@ -4189,31 +4221,24 @@ app.options('/api/entry-notify',(req,res)=>{
 app.post('/api/entry-notify',async(req,res)=>{
   const o=req.headers.origin, originSrc=ENTRY_ORIGINS[o];
   const wanted=req.body&&req.body.source;
-  const src=(wanted==='install'&&originSrc==='hub')?'install':originSrc;
-  if(!originSrc||wanted!==src)return res.status(403).json({ok:false});
+  const view=(originSrc==='hub'&&['games','ai'].includes(req.body&&req.body.view))?req.body.view:null;
+  const src=(wanted==='install'&&originSrc==='hub')?'install':(view||originSrc);
+  if(!originSrc||wanted!==(view?'hub':src))return res.status(403).json({ok:false});
   res.setHeader('Access-Control-Allow-Origin',o);res.setHeader('Vary','Origin');
   const adminPath=(process.env.ADMIN_PATH||'').trim();
   const cleanName=cleanVisitorName(req.body&&req.body.name);
   if(req.body&&req.body.ping===true&&liveRateLimited('entry-ping:'+clientIp(req),600))return res.json({ok:true});
   const isExit=req.body&&req.body.event==='exit';
+  const prevEvent=isExit?await lastActivityEvent(req.body&&req.body.device,src):null;
   const canonDevice=await recordRegisteredUser(cleanName,src,req.body&&req.body.standalone===true,req.body&&req.body.device,(req.body&&req.body.ping===true)||isExit,{fp:req.body&&req.body.fp,label:req.body&&req.body.label,event:isExit?'exit':((req.body&&req.body.ping===true)||(req.body&&req.body.registerOnly===true)?null:'enter')});
-  if(isExit)return res.json({ok:true,device:canonDevice});
+  if(isExit){
+    if(prevEvent!=='exit')await notifyOwnerExit(await pinnedOrCurrentName(canonDevice,cleanName),src);
+    return res.json({ok:true,device:canonDevice});
+  }
   // تسجيل فقط: الاسم وصل متأخراً بعد إشعار الدخول (مثلاً من الألعاب إلى
   // الواجهة)، فيُحفظ في «المستخدمون» فوراً دون إشعار دخول مكرر.
   if(req.body&&req.body.registerOnly===true)return res.json({ok:true,registered:true,device:canonDevice});
-  // إن كان لمالك اسم مثبت لهذا الشخص يظهر في الإشعار بدل اسمه الحالي.
-  let pinnedName=null;
-  try{
-    if(process.env.DATABASE_URL&&canonDevice){
-      const pr=await getPgPool().query('SELECT pinned_name FROM public.registered_devices WHERE device_key=$1',[canonDevice]);
-      pinnedName=cleanVisitorName(pr.rows[0]&&pr.rows[0].pinned_name);
-    }
-    if(!pinnedName&&process.env.DATABASE_URL&&cleanName){
-      const pr=await getPgPool().query('SELECT pinned_name FROM public.registered_users WHERE name_key=$1',[cleanName.toLowerCase()]);
-      pinnedName=cleanVisitorName(pr.rows[0]&&pr.rows[0].pinned_name);
-    }
-  }catch(e){pinnedName=null}
-  const who=pinnedName||cleanName||'شخص';
+  const who=await pinnedOrCurrentName(canonDevice,cleanName);
   if(who!=='شخص'&&liveRateLimited('entry-dedupe:'+src+':'+who.toLowerCase(),1))return res.json({ok:true,deduped:true,device:canonDevice});
   const title=src==='games'?'🎮 دخول إلى ألعاب مالك':src==='install'?'📲 تثبيت تطبيق mkk':'🏠 دخول إلى واجهة mkk الرئيسية';
   const body=src==='games'?'دخل '+who+' إلى الألعاب':src==='install'?'ثبّت '+who+' التطبيق':'دخل '+who+' إلى الواجهة الرئيسية';
