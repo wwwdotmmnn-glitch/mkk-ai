@@ -4178,8 +4178,20 @@ app.post('/api/entry-notify',async(req,res)=>{
   // تسجيل فقط: الاسم وصل متأخراً بعد إشعار الدخول (مثلاً من الألعاب إلى
   // الواجهة)، فيُحفظ في «المستخدمون» فوراً دون إشعار دخول مكرر.
   if(req.body&&req.body.registerOnly===true)return res.json({ok:true,registered:true,device:canonDevice});
-  if(cleanName&&liveRateLimited('entry-dedupe:'+src+':'+cleanName.toLowerCase(),1))return res.json({ok:true,deduped:true,device:canonDevice});
-  const who=cleanName||'شخص';
+  // إن كان لمالك اسم مثبت لهذا الشخص يظهر في الإشعار بدل اسمه الحالي.
+  let pinnedName=null;
+  try{
+    if(process.env.DATABASE_URL&&canonDevice){
+      const pr=await getPgPool().query('SELECT pinned_name FROM public.registered_devices WHERE device_key=$1',[canonDevice]);
+      pinnedName=cleanVisitorName(pr.rows[0]&&pr.rows[0].pinned_name);
+    }
+    if(!pinnedName&&process.env.DATABASE_URL&&cleanName){
+      const pr=await getPgPool().query('SELECT pinned_name FROM public.registered_users WHERE name_key=$1',[cleanName.toLowerCase()]);
+      pinnedName=cleanVisitorName(pr.rows[0]&&pr.rows[0].pinned_name);
+    }
+  }catch(e){pinnedName=null}
+  const who=pinnedName||cleanName||'شخص';
+  if(who!=='شخص'&&liveRateLimited('entry-dedupe:'+src+':'+who.toLowerCase(),1))return res.json({ok:true,deduped:true,device:canonDevice});
   const title=src==='games'?'🎮 دخول إلى ألعاب مالك':src==='install'?'📲 تثبيت تطبيق mkk':'🏠 دخول إلى واجهة mkk الرئيسية';
   const body=src==='games'?'دخل '+who+' إلى الألعاب':src==='install'?'ثبّت '+who+' التطبيق':'دخل '+who+' إلى الواجهة الرئيسية';
   await sendOwnerPush({title:title,body:body,url:/^[A-Za-z0-9_-]{6,64}$/.test(adminPath)?'/'+adminPath+'/':'/',tag:'mkk-entry-'+src+'-'+Date.now()});
