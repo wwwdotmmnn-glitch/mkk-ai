@@ -2834,7 +2834,8 @@ async function generativeReply(history, text, settings, attachment) {
 // ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
-app.get('/api/health', (req, res) => {
+app.get('/api/health', async (req, res) => {
+  await ensureLiveTables().catch(() => {});
   // Diagnostic only (no keys): which Supabase host the server is configured
   // to talk to, so a wrong SUPABASE_URL can be spotted without seeing values.
   let supabaseUrlHost = null;
@@ -2848,6 +2849,7 @@ app.get('/api/health', (req, res) => {
     supabaseConfigured: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_ANON_KEY),
     supabaseSavingConfigured: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY),
     directDbConfigured: Boolean(process.env.DATABASE_URL),
+    staleExitCronConfigured: staleExitCronReady === true,
     elevenLabsConfigured: Boolean(process.env.ELEVENLABS_API_KEY && (getSettings().activeVoiceId || getSettings().voiceId || process.env.ELEVENLABS_VOICE_ID)),
     fishAudioConfigured: Boolean(process.env.FISH_API_KEY && (getSettings().fishVoiceId || process.env.FISH_VOICE_ID)),
     voiceProvider: getSettings().voiceProvider,
@@ -3552,6 +3554,29 @@ function ensureLiveTables() {
       )`);
       await pool.query('CREATE INDEX IF NOT EXISTS registered_devices_fp_idx ON public.registered_devices (fingerprint_hash)');
       await pool.query('CREATE INDEX IF NOT EXISTS registered_activity_dev_idx ON public.registered_activity (device_key, at DESC)');
+      await pool.query('CREATE INDEX IF NOT EXISTS registered_activity_place_idx ON public.registered_activity (device_key, source, at DESC, id DESC)');
+      // نبضة مستقلة لكل مكان: بقاؤه في الألعاب بتبويب آخر لا يُبقي
+      // الواجهة «داخلاً»، والعكس. آخر حدث دخول قديم يُرحَّل بنبضة الجهاز
+      // الحالية مرة عند الإنشاء حتى لا يضيع خروج من كان داخلاً قبل النشر.
+      await pool.query(`CREATE TABLE IF NOT EXISTS public.registered_place_pings (
+        device_key text NOT NULL,
+        source text NOT NULL,
+        last_ping timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (device_key, source)
+      )`);
+      await pool.query('CREATE INDEX IF NOT EXISTS registered_place_pings_stale_idx ON public.registered_place_pings (last_ping)');
+      await pool.query(`INSERT INTO public.registered_place_pings (device_key, source, last_ping)
+        SELECT d.device_key, a.source, d.last_ping
+          FROM public.registered_devices d
+          JOIN LATERAL (
+            SELECT DISTINCT ON (source) source, event
+              FROM public.registered_activity
+             WHERE device_key=d.device_key AND source IN ('hub','games','ai','work')
+             ORDER BY source, at DESC, id DESC
+          ) a ON a.event='enter'
+         WHERE d.last_ping > now() - interval '2 hours'
+        ON CONFLICT (device_key, source) DO NOTHING`);
+      await setupStaleExitCron(pool).catch(() => {});
       await pool.query(`CREATE TABLE IF NOT EXISTS public.custom_presets (
         id uuid PRIMARY KEY,
         question text NOT NULL,
@@ -3801,6 +3826,7 @@ async function recordRegisteredUser(name, source, standalone, deviceKey, ping, o
   const fp = cleanFingerprint(opts && opts.fp);
   const label = cleanDeviceLabel(opts && opts.label);
   const event = ['enter','exit'].includes(opts && opts.event) ? opts.event : null;
+  const placePing = Boolean(opts && opts.placePing) || event === 'enter';
   if ((!clean && !device) || !process.env.DATABASE_URL) return device;
   const src = ['hub', 'games', 'ai', 'work', 'install'].includes(source) ? source : 'hub';
   const installed = standalone === true || src === 'install';
@@ -3853,9 +3879,17 @@ async function recordRegisteredUser(name, source, standalone, deviceKey, ping, o
                last_event = COALESCE(EXCLUDED.last_event, public.registered_devices.last_event),
                last_event_at = CASE WHEN EXCLUDED.last_event IS NULL THEN public.registered_devices.last_event_at ELSE now() END,
                last_seen = now(),
-               last_ping = CASE WHEN EXCLUDED.last_event='exit' THEN public.registered_devices.last_ping ELSE now() END`,
-        [device, event === 'exit' ? null : clean, JSON.stringify(history), installed, installed ? 'app' : 'browser', src, (ping || event === 'exit') ? 0 : 1, fp, label, event]
+               last_ping = CASE WHEN $11 THEN now() ELSE public.registered_devices.last_ping END`,
+        [device, event === 'exit' ? null : clean, JSON.stringify(history), installed, installed ? 'app' : 'browser', src, (ping || event === 'exit') ? 0 : 1, fp, label, event, placePing]
       );
+      if (placePing && ['hub','games','ai','work'].includes(src)) {
+        await getPgPool().query(
+          `INSERT INTO public.registered_place_pings (device_key, source, last_ping)
+           VALUES ($1,$2,now())
+           ON CONFLICT (device_key, source) DO UPDATE SET last_ping = now()`,
+          [device, src]
+        );
+      }
       if (event) {
         await getPgPool().query('INSERT INTO public.registered_activity (device_key,event,source) VALUES ($1,$2,$3)',[device,event,src]);
         await getPgPool().query("DELETE FROM public.registered_activity WHERE device_key=$1 AND at < now() - interval '180 days'",[device]);
@@ -3920,11 +3954,15 @@ async function notifyOwnerExit(who,source){
 // عمر آخر نبضة للجهاز بالثواني (null إن لا جهاز/لا قاعدة). النبضة كل
 // 30 ثانية في الواجهة/الألعاب/الشغل و12 في الذكاء، فتحديث الصفحة وهو
 // ما زال داخلاً يبقيها حديثة، وانقطاعها دقيقة (نبضتان ضائعتان) خروج.
-async function devicePingAgeSeconds(device){
+async function devicePingAgeSeconds(device,source){
   try{
     const d=cleanDeviceKey(device);
     if(!d||!process.env.DATABASE_URL)return null;
     await ensureLiveTables();
+    if(['hub','games','ai','work'].includes(source)){
+      const r=await getPgPool().query('SELECT EXTRACT(EPOCH FROM (now()-last_ping)) AS age FROM public.registered_place_pings WHERE device_key=$1 AND source=$2',[d,source]);
+      if(r.rows.length)return Number(r.rows[0].age);
+    }
     const r=await getPgPool().query('SELECT EXTRACT(EPOCH FROM (now()-last_ping)) AS age FROM public.registered_devices WHERE device_key=$1',[d]);
     return r.rows.length?Number(r.rows[0].age):null;
   }catch(e){return null}
@@ -3939,7 +3977,7 @@ async function devicePingAgeSeconds(device){
 let staleExitSweepAt=0;
 async function sweepStaleExits(force){
   const now=Date.now();
-  if(!process.env.DATABASE_URL||(!force&&now-staleExitSweepAt<10000))return;
+  if(!process.env.DATABASE_URL||(!force&&now-staleExitSweepAt<10000))return 0;
   staleExitSweepAt=now;
   let client=null;
   const exits=[];
@@ -3951,7 +3989,7 @@ async function sweepStaleExits(force){
     if(lock.rows[0]&&lock.rows[0].ok){
       const r=await client.query(
         `SELECT d.device_key, a.source,
-                EXTRACT(EPOCH FROM (now()-d.last_ping)) AS ping_age
+                EXTRACT(EPOCH FROM (now()-COALESCE(p.last_ping,d.last_ping))) AS ping_age
            FROM public.registered_devices d
            JOIN LATERAL (
              SELECT DISTINCT ON (source) source, event
@@ -3959,8 +3997,10 @@ async function sweepStaleExits(force){
               WHERE device_key=d.device_key AND source IN ('hub','games','ai','work')
               ORDER BY source, at DESC, id DESC
            ) a ON a.event='enter'
-          WHERE d.last_ping < now() - interval '60 seconds'
-          ORDER BY d.last_ping ASC
+           LEFT JOIN public.registered_place_pings p
+             ON p.device_key=d.device_key AND p.source=a.source
+          WHERE COALESCE(p.last_ping,d.last_ping) < now() - interval '60 seconds'
+          ORDER BY COALESCE(p.last_ping,d.last_ping) ASC
           LIMIT 40`);
       for(const row of r.rows){
         await client.query('INSERT INTO public.registered_activity (device_key,event,source) VALUES ($1,$2,$3)',[row.device_key,'exit',row.source]);
@@ -3977,6 +4017,51 @@ async function sweepStaleExits(force){
   for(const row of exits.slice(0,20)){
     await notifyOwnerExit(await pinnedOrCurrentName(row.device_key,null),row.source);
   }
+  return exits.length;
+}
+// مهمة داخل قاعدة Supabase نفسها (pg_cron + pg_net، مجاناً ضمن الخطة
+// الحالية) توقظ الخادم كل 20 ثانية فقط إن وُجد خروج مستحق فعلاً، حتى
+// يعمل الخروج الاحتياطي في وقته ولو نام Vercel ولم يدخل أحد بعده.
+// الرمز مشتق من كلمة سر اللوحة ولا يكشفها، والمسار لا يرجع أي بيانات.
+let staleExitCronReady=false;
+function staleExitCronToken(){
+  const pw=(process.env.ADMIN_PASSWORD||'').trim();
+  if(!pw)return null;
+  return createHmac('sha256',pw).update('mkk-stale-exit-cron-v1').digest('hex');
+}
+async function setupStaleExitCron(pool){
+  const token=staleExitCronToken();
+  if(!token||!process.env.DATABASE_URL)return false;
+  const version='v1:'+sha256Hex(token).slice(0,16);
+  const cur=await pool.query("SELECT value FROM public.app_settings WHERE key='stale_exit_cron'");
+  if(cur.rows.length&&cur.rows[0].value===version){staleExitCronReady=true;return true;}
+  await pool.query('CREATE EXTENSION IF NOT EXISTS pg_cron');
+  await pool.query('CREATE EXTENSION IF NOT EXISTS pg_net');
+  const command=`SELECT net.http_post(
+      url := 'https://mkk-ai.vercel.app/api/stale-exit-sweep',
+      headers := jsonb_build_object('Content-Type','application/json','Authorization','Bearer ${token}'),
+      body := '{}'::jsonb,
+      timeout_milliseconds := 30000
+    )
+    WHERE EXISTS (
+      SELECT 1
+        FROM public.registered_place_pings p
+       WHERE p.last_ping < now() - interval '60 seconds'
+         AND (SELECT a.event FROM public.registered_activity a
+               WHERE a.device_key=p.device_key AND a.source=p.source
+               ORDER BY a.at DESC, a.id DESC LIMIT 1) = 'enter'
+    )`;
+  await pool.query(`DO $$ BEGIN
+      IF EXISTS (SELECT 1 FROM cron.job WHERE jobname='mkk-stale-exit-sweep') THEN
+        PERFORM cron.unschedule('mkk-stale-exit-sweep');
+      END IF;
+    END $$`);
+  await pool.query("SELECT cron.schedule('mkk-stale-exit-sweep','20 seconds',$1)",[command]);
+  await pool.query(`INSERT INTO public.app_settings (key,value,updated_at)
+    VALUES ('stale_exit_cron',$1,now())
+    ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`,[version]);
+  staleExitCronReady=true;
+  return true;
 }
 async function recordPresence(conversationId, visitorName, mode, visitorHint) {
   if (!process.env.DATABASE_URL) return { ok: true, saved: false, reason: 'database_not_configured' };
@@ -4263,7 +4348,7 @@ app.post('/api/presence', async (req, res) => {
   if (body.event === 'exit') {
     const prevEvent=await lastActivityEvent(body.device,'ai');
     const duplicateExit=prevEvent==='exit';
-    const dev = await recordRegisteredUser(cleanVisitorName(body.visitorName), 'ai', body.standalone === true, body.device, true, {fp:body.fp,label:body.label,event:duplicateExit?null:'exit'});
+    const dev = await recordRegisteredUser(cleanVisitorName(body.visitorName), 'ai', body.standalone === true, body.device, true, {fp:body.fp,label:body.label,event:duplicateExit?null:'exit',placePing:false});
     if(!duplicateExit) await notifyOwnerExit(await pinnedOrCurrentName(dev,cleanVisitorName(body.visitorName)),'ai');
     return res.json({ ok:true, device:dev });
   }
@@ -4288,9 +4373,9 @@ app.post('/api/presence', async (req, res) => {
   const aiName = cleanVisitorName(body.visitorName);
   // تحديث صفحة الذكاء وهو ما زال داخلاً (نبضة حديثة وآخر حدث دخول) لا
   // يعطي إشعار دخول مكرراً ولا سجل دخول ثانياً؛ الاستخدام لا يتغير.
-  const refreshDuplicate=!isReenter&&prevAiEvent==='enter'&&((await devicePingAgeSeconds(body.device))??999)<=45;
+  const refreshDuplicate=!isReenter&&prevAiEvent==='enter'&&((await devicePingAgeSeconds(body.device,'ai'))??999)<=45;
   const duplicateReenter=(isReenter&&prevAiEvent==='enter')||refreshDuplicate;
-  const canonDevice = await recordRegisteredUser(aiName, 'ai', body.standalone === true, body.device, duplicateReenter||!result.isNewVisitor, {fp:body.fp,label:body.label,event:duplicateReenter?null:((result.isNewVisitor||body.event==='enter')?'enter':null)});
+  const canonDevice = await recordRegisteredUser(aiName, 'ai', body.standalone === true, body.device, duplicateReenter||!result.isNewVisitor, {fp:body.fp,label:body.label,event:duplicateReenter?null:((result.isNewVisitor||body.event==='enter')?'enter':null),placePing:true});
   // العودة بعد غياب الشاشة (قفل/رئيسية/تطبيق آخر/تبويب آخر) دخول جديد
   // يصل فوراً ولو خلال دقيقة؛ والدخول الأول يبقى بمنع تكرار الدقيقة.
   if (!duplicateReenter && ((isReenter&&prevAiEvent==='exit') || (result.isNewVisitor && !(aiName && liveRateLimited('entry-dedupe:ai:' + aiName.toLowerCase(), 1))))) {
@@ -4331,9 +4416,9 @@ app.post('/api/entry-notify',async(req,res)=>{
   // تحديث الصفحة/إعادة فتحها وهو ما زال داخلاً (نبضته حديثة وآخر حدثه
   // في هذا المكان دخول) لا يعطي إشعار دخول مكرراً؛ الشخص نفسه لا يُمنع
   // ولا يتغير استخدامه، الإشعار المكرر فقط يُحجب.
-  const refreshDuplicate=isPlainEnter&&prevEvent==='enter'&&((await devicePingAgeSeconds(req.body&&req.body.device))??999)<=45;
+  const refreshDuplicate=isPlainEnter&&prevEvent==='enter'&&((await devicePingAgeSeconds(req.body&&req.body.device,src))??999)<=45;
   const duplicateEvent=(isExit&&prevEvent==='exit')||(isReenter&&prevEvent==='enter')||refreshDuplicate;
-  const canonDevice=await recordRegisteredUser(cleanName,src,req.body&&req.body.standalone===true,req.body&&req.body.device,duplicateEvent||(req.body&&req.body.ping===true)||isExit,{fp:req.body&&req.body.fp,label:req.body&&req.body.label,event:duplicateEvent?null:(isExit?'exit':((req.body&&req.body.ping===true)||(req.body&&req.body.registerOnly===true)?null:'enter'))});
+  const canonDevice=await recordRegisteredUser(cleanName,src,req.body&&req.body.standalone===true,req.body&&req.body.device,duplicateEvent||(req.body&&req.body.ping===true)||isExit,{fp:req.body&&req.body.fp,label:req.body&&req.body.label,event:duplicateEvent?null:(isExit?'exit':((req.body&&req.body.ping===true)||(req.body&&req.body.registerOnly===true)?null:'enter')),placePing:!isExit&&((req.body&&req.body.ping===true)||isPlainEnter||isReenter)});
   if(isExit){
     if(!duplicateEvent)await notifyOwnerExit(await pinnedOrCurrentName(canonDevice,cleanName),src);
     return res.json({ok:true,device:canonDevice});
@@ -4350,6 +4435,16 @@ app.post('/api/entry-notify',async(req,res)=>{
     await sendOwnerPush({title:title,body:body,url:/^[A-Za-z0-9_-]{6,64}$/.test(adminPath)?'/'+adminPath+'/':'/',tag:'mkk-entry-'+src+'-'+Date.now()});
   }
   res.json({ok:true,device:canonDevice});
+});
+
+// POST /api/stale-exit-sweep — توقظه مهمة قاعدة البيانات عند استحقاق
+// خروج احتياطي فقط. رمز مشتق، لا بيانات في الرد، والفحص نفسه مقفل.
+app.post('/api/stale-exit-sweep',async(req,res)=>{
+  const token=staleExitCronToken();
+  const given=String(req.headers.authorization||'').replace(/^Bearer\s+/i,'');
+  if(!token||given.length!==token.length||!timingSafeEqual(Buffer.from(given),Buffer.from(token)))return res.status(403).json({ok:false});
+  const exits=await sweepStaleExits(true).catch(()=>0);
+  res.json({ok:true,exits:exits||0});
 });
 
 // POST /api/registered-users {p} — خانة «المستخدمون» في لوحة تحكم
