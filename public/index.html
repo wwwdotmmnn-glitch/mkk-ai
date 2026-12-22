@@ -1288,10 +1288,22 @@
     fetch('/api/presence', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ conversationId: conversationId, visitorName: visitorName, device: (function(){try{var k=localStorage.getItem('mkk_device_key');if(!k||!/^[A-Za-z0-9_-]{16,80}$/.test(k)){k='d'+Date.now().toString(36)+Math.random().toString(36).slice(2)+Math.random().toString(36).slice(2);localStorage.setItem('mkk_device_key',k)}return k}catch(e){return null}})(), mode: callActive ? 'voice' : 'text', standalone: (function(){try{return window.matchMedia('(display-mode: standalone)').matches||window.navigator.standalone===true}catch(e){return false}})(), fp: mkkFp(), label: mkkLabel(), event: event || null }), keepalive: event === 'exit'
+      body: JSON.stringify({ conversationId: conversationId, visitorName: visitorName, device: (function(){try{var k=localStorage.getItem('mkk_device_key');if(!k||!/^[A-Za-z0-9_-]{16,80}$/.test(k)){k='d'+Date.now().toString(36)+Math.random().toString(36).slice(2)+Math.random().toString(36).slice(2);localStorage.setItem('mkk_device_key',k)}return k}catch(e){return null}})(), mode: callActive ? 'voice' : 'text', standalone: (function(){try{return window.matchMedia('(display-mode: standalone)').matches||window.navigator.standalone===true}catch(e){return false}})(), fp: mkkFp(), label: mkkLabel(), event: event || null, reenter: event === 'enter' && window.__mkkReenter === true }), keepalive: event === 'exit'
     }).then(function(r){return r.json()}).then(function(o){if(o&&o.device&&/^[A-Za-z0-9_-]{16,80}$/.test(o.device))try{localStorage.setItem('mkk_device_key',o.device)}catch(e){}}).catch(function () {});
   }
-  window.addEventListener('pagehide', function () { sendPresence('exit'); });
+  /* الحل الجذري: غياب الشاشة عن الذكاء (قفل/رئيسية/تطبيق آخر/تبويب
+     آخر) خروج، وعودتها دخول، ولو بقي المتصفح شغالاً. داخل إطار
+     الواجهة تتولى الواجهة إشعاري المكان حتى لا يتكررا. */
+  var presenceEmbedded = false; try { presenceEmbedded = window.parent !== window; } catch (e) {}
+  var presenceIn = !document.hidden;
+  var presenceEntered = presenceIn;
+  function presenceOut() { if (presenceEmbedded || !presenceIn) return; presenceIn = false; sendPresence('exit'); }
+  function presenceBack() {
+    if (presenceEmbedded || presenceIn) return;
+    presenceIn = true; window.__mkkReenter = presenceEntered; presenceEntered = true; sendPresence('enter'); window.__mkkReenter = false;
+  }
+  window.addEventListener('pagehide', presenceOut);
+  window.addEventListener('pageshow', function (e) { if (e.persisted && !document.hidden) presenceBack(); });
   sendPresence('enter');
   setInterval(function(){sendPresence();}, 12000);
 
@@ -1360,7 +1372,9 @@
   setInterval(pollOwnerMessages, 2500);
   // عند عودة الصفحة للظهور: نبضة واستطلاع فوريان بدل انتظار الدورة التالية.
   document.addEventListener('visibilitychange', function () {
-    if (!document.hidden) { sendPresence(); pollOwnerMessages(); requestWakeLock(); }
+    if (document.hidden) { presenceOut(); return; }
+    presenceBack();
+    sendPresence(); pollOwnerMessages(); requestWakeLock();
   });
 })();
 </script>

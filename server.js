@@ -4179,10 +4179,13 @@ app.post('/api/presence', async (req, res) => {
   const hint = visitorHintFromReq(req);
   if (body.event === 'exit') {
     const prevEvent=await lastActivityEvent(body.device,'ai');
-    const dev = await recordRegisteredUser(cleanVisitorName(body.visitorName), 'ai', body.standalone === true, body.device, true, {fp:body.fp,label:body.label,event:'exit'});
-    if(prevEvent!=='exit') await notifyOwnerExit(await pinnedOrCurrentName(dev,cleanVisitorName(body.visitorName)),'ai');
+    const duplicateExit=prevEvent==='exit';
+    const dev = await recordRegisteredUser(cleanVisitorName(body.visitorName), 'ai', body.standalone === true, body.device, true, {fp:body.fp,label:body.label,event:duplicateExit?null:'exit'});
+    if(!duplicateExit) await notifyOwnerExit(await pinnedOrCurrentName(dev,cleanVisitorName(body.visitorName)),'ai');
     return res.json({ ok:true, device:dev });
   }
+  const isReenter=body.event==='enter'&&body.reenter===true;
+  const prevAiEvent=isReenter?await lastActivityEvent(body.device,'ai'):null;
   const result = await recordPresence(
     conversationId,
     cleanVisitorName(body.visitorName),
@@ -4199,8 +4202,11 @@ app.post('/api/presence', async (req, res) => {
   // منع التكرار لنفس الاسم في نفس المكان فقط خلال دقيقة؛ دخول الواجهة ثم
   // الذكاء الاصطناعي يعطي إشعارين، والمجهولون لا يحجب بعضهم بعضاً.
   const aiName = cleanVisitorName(body.visitorName);
-  const canonDevice = await recordRegisteredUser(aiName, 'ai', body.standalone === true, body.device, !result.isNewVisitor, {fp:body.fp,label:body.label,event:(result.isNewVisitor||body.event==='enter')?'enter':null});
-  if (result.isNewVisitor && !(aiName && liveRateLimited('entry-dedupe:ai:' + aiName.toLowerCase(), 1))) {
+  const duplicateReenter=isReenter&&prevAiEvent==='enter';
+  const canonDevice = await recordRegisteredUser(aiName, 'ai', body.standalone === true, body.device, duplicateReenter||!result.isNewVisitor, {fp:body.fp,label:body.label,event:duplicateReenter?null:((result.isNewVisitor||body.event==='enter')?'enter':null)});
+  // العودة بعد غياب الشاشة (قفل/رئيسية/تطبيق آخر/تبويب آخر) دخول جديد
+  // يصل فوراً ولو خلال دقيقة؛ والدخول الأول يبقى بمنع تكرار الدقيقة.
+  if (!duplicateReenter && ((isReenter&&prevAiEvent==='exit') || (result.isNewVisitor && !(aiName && liveRateLimited('entry-dedupe:ai:' + aiName.toLowerCase(), 1))))) {
     await notifyOwnerNewVisitor(await pinnedOrCurrentName(canonDevice,aiName), body.mode);
   }
   res.json({ ok: result.ok, saved: result.saved, reason: result.reason, device: canonDevice });
@@ -4229,17 +4235,20 @@ app.post('/api/entry-notify',async(req,res)=>{
   const cleanName=cleanVisitorName(req.body&&req.body.name);
   if(req.body&&req.body.ping===true&&liveRateLimited('entry-ping:'+clientIp(req),600))return res.json({ok:true});
   const isExit=req.body&&req.body.event==='exit';
-  const prevEvent=isExit?await lastActivityEvent(req.body&&req.body.device,src):null;
-  const canonDevice=await recordRegisteredUser(cleanName,src,req.body&&req.body.standalone===true,req.body&&req.body.device,(req.body&&req.body.ping===true)||isExit,{fp:req.body&&req.body.fp,label:req.body&&req.body.label,event:isExit?'exit':((req.body&&req.body.ping===true)||(req.body&&req.body.registerOnly===true)?null:'enter')});
+  const isReenter=req.body&&req.body.event==='enter'&&req.body.reenter===true;
+  const prevEvent=(isExit||isReenter)?await lastActivityEvent(req.body&&req.body.device,src):null;
+  const duplicateEvent=(isExit&&prevEvent==='exit')||(isReenter&&prevEvent==='enter');
+  const canonDevice=await recordRegisteredUser(cleanName,src,req.body&&req.body.standalone===true,req.body&&req.body.device,duplicateEvent||(req.body&&req.body.ping===true)||isExit,{fp:req.body&&req.body.fp,label:req.body&&req.body.label,event:duplicateEvent?null:(isExit?'exit':((req.body&&req.body.ping===true)||(req.body&&req.body.registerOnly===true)?null:'enter'))});
   if(isExit){
-    if(prevEvent!=='exit')await notifyOwnerExit(await pinnedOrCurrentName(canonDevice,cleanName),src);
+    if(!duplicateEvent)await notifyOwnerExit(await pinnedOrCurrentName(canonDevice,cleanName),src);
     return res.json({ok:true,device:canonDevice});
   }
+  if(duplicateEvent)return res.json({ok:true,deduped:true,device:canonDevice});
   // تسجيل فقط: الاسم وصل متأخراً بعد إشعار الدخول (مثلاً من الألعاب إلى
   // الواجهة)، فيُحفظ في «المستخدمون» فوراً دون إشعار دخول مكرر.
   if(req.body&&req.body.registerOnly===true)return res.json({ok:true,registered:true,device:canonDevice});
   const who=await pinnedOrCurrentName(canonDevice,cleanName);
-  if(who!=='شخص'&&liveRateLimited('entry-dedupe:'+src+':'+who.toLowerCase(),1))return res.json({ok:true,deduped:true,device:canonDevice});
+  if(!(isReenter&&prevEvent==='exit')&&who!=='شخص'&&liveRateLimited('entry-dedupe:'+src+':'+who.toLowerCase(),1))return res.json({ok:true,deduped:true,device:canonDevice});
   const title=src==='games'?'🎮 دخول إلى ألعاب مالك':src==='install'?'📲 تثبيت تطبيق mkk':'🏠 دخول إلى واجهة mkk الرئيسية';
   const body=src==='games'?'دخل '+who+' إلى الألعاب':src==='install'?'ثبّت '+who+' التطبيق':'دخل '+who+' إلى الواجهة الرئيسية';
   await sendOwnerPush({title:title,body:body,url:/^[A-Za-z0-9_-]{6,64}$/.test(adminPath)?'/'+adminPath+'/':'/',tag:'mkk-entry-'+src+'-'+Date.now()});
