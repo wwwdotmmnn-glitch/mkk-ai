@@ -3503,6 +3503,22 @@ function ensureLiveTables() {
       // الاسم الحالي والسابق، ولا يغيّر اسم الشخص في اللعبة.
       await pool.query('ALTER TABLE public.registered_devices ADD COLUMN IF NOT EXISTS pinned_name text');
       await pool.query('ALTER TABLE public.registered_users ADD COLUMN IF NOT EXISTS pinned_name text');
+      // بصمة صفات الجهاز تعزيزاً لعلامة الجهاز الحالية، لا بديلاً عنها:
+      // تربط نفس الهاتف إن ضاعت العلامة، وكل هاتف في البيت الواحد يبقى
+      // منفصلاً بعلامته. وسجل دخول/خروج خفيف لعرضه في «المستخدمون».
+      await pool.query('ALTER TABLE public.registered_devices ADD COLUMN IF NOT EXISTS fingerprint_hash text');
+      await pool.query('ALTER TABLE public.registered_devices ADD COLUMN IF NOT EXISTS device_label text');
+      await pool.query('ALTER TABLE public.registered_devices ADD COLUMN IF NOT EXISTS last_event text');
+      await pool.query('ALTER TABLE public.registered_devices ADD COLUMN IF NOT EXISTS last_event_at timestamptz');
+      await pool.query(`CREATE TABLE IF NOT EXISTS public.registered_activity (
+        id bigserial PRIMARY KEY,
+        device_key text NOT NULL,
+        event text NOT NULL,
+        source text NOT NULL,
+        at timestamptz NOT NULL DEFAULT now()
+      )`);
+      await pool.query('CREATE INDEX IF NOT EXISTS registered_devices_fp_idx ON public.registered_devices (fingerprint_hash)');
+      await pool.query('CREATE INDEX IF NOT EXISTS registered_activity_dev_idx ON public.registered_activity (device_key, at DESC)');
       await pool.query(`CREATE TABLE IF NOT EXISTS public.custom_presets (
         id uuid PRIMARY KEY,
         question text NOT NULL,
@@ -3744,15 +3760,20 @@ async function sendOwnerPush(payload) {
   }
 }
 function cleanDeviceKey(v){v=String(v||'');return /^[A-Za-z0-9_-]{16,80}$/.test(v)?v:null}
-async function recordRegisteredUser(name, source, standalone, deviceKey, ping) {
+function cleanFingerprint(v){v=String(v||'').toLowerCase();return /^[0-9a-f]{16,64}$/.test(v)?v:null}
+function cleanDeviceLabel(v){v=String(v||'').replace(/[\u0000-\u001f\u007f<>]/g,' ').replace(/\s+/g,' ').trim().slice(0,80);return v||null}
+async function recordRegisteredUser(name, source, standalone, deviceKey, ping, opts) {
   const clean = cleanVisitorName(name);
-  const device = cleanDeviceKey(deviceKey);
-  if ((!clean && !device) || !process.env.DATABASE_URL) return;
+  let device = cleanDeviceKey(deviceKey);
+  const fp = cleanFingerprint(opts && opts.fp);
+  const label = cleanDeviceLabel(opts && opts.label);
+  const event = ['enter','exit'].includes(opts && opts.event) ? opts.event : null;
+  if ((!clean && !device) || !process.env.DATABASE_URL) return device;
   const src = ['hub', 'games', 'ai', 'install'].includes(source) ? source : 'hub';
   const installed = standalone === true || src === 'install';
   try {
     await ensureLiveTables();
-    if (clean && !ping) {
+    if (clean && !ping && event !== 'exit') {
       await getPgPool().query(
         `INSERT INTO public.registered_users (name_key, name, installed, last_mode, last_source)
          VALUES ($1, $2, $3, $4, $5)
@@ -3767,14 +3788,26 @@ async function recordRegisteredUser(name, source, standalone, deviceKey, ping) {
       );
     }
     if (device) {
+      // إن ضاعت علامة الجهاز (مسح بيانات المتصفح) وكانت البصمة تطابق
+      // جهازاً واحداً معروفاً غير متصل الآن، نعيد ربطه بنفس الشخص بتاريخه
+      // واسمه المثبت. إن كان الجهاز المعروف متصلاً الآن أو البصمة مشتركة
+      // بين أكثر من جهاز (هواتف متشابهة في بيت واحد) لا ندمج أبداً.
+      if (fp) {
+        const exact = await getPgPool().query('SELECT device_key FROM public.registered_devices WHERE device_key=$1',[device]);
+        if (!exact.rows.length) {
+          const cand = await getPgPool().query(
+            "SELECT device_key FROM public.registered_devices WHERE fingerprint_hash=$1 AND last_ping < now() - interval '10 minutes' LIMIT 2",[fp]);
+          if (cand.rows.length === 1) device = cand.rows[0].device_key;
+        }
+      }
       const cur = await getPgPool().query('SELECT current_name,name_history FROM public.registered_devices WHERE device_key=$1',[device]);
       let history = (cur.rows[0] && Array.isArray(cur.rows[0].name_history)) ? cur.rows[0].name_history : [];
-      if (clean && (!history.length || String(history[history.length-1].name||'').toLowerCase() !== clean.toLowerCase())) {
+      if (clean && event !== 'exit' && (!history.length || String(history[history.length-1].name||'').toLowerCase() !== clean.toLowerCase())) {
         history = history.concat([{name:clean, at:new Date().toISOString()}]).slice(-50);
       }
       await getPgPool().query(
-        `INSERT INTO public.registered_devices (device_key,current_name,name_history,installed,last_mode,last_source)
-         VALUES ($1,$2,$3::jsonb,$4,$5,$6)
+        `INSERT INTO public.registered_devices (device_key,current_name,name_history,installed,last_mode,last_source,fingerprint_hash,device_label,last_event,last_event_at)
+         VALUES ($1,$2,$3::jsonb,$4,$5,$6,$8,$9,$10,CASE WHEN $10 IS NULL THEN NULL ELSE now() END)
          ON CONFLICT (device_key) DO UPDATE
            SET current_name = COALESCE(EXCLUDED.current_name, public.registered_devices.current_name),
                name_history = EXCLUDED.name_history,
@@ -3782,11 +3815,21 @@ async function recordRegisteredUser(name, source, standalone, deviceKey, ping) {
                last_mode = EXCLUDED.last_mode,
                last_source = EXCLUDED.last_source,
                entries = public.registered_devices.entries + $7,
-               last_seen = now(), last_ping = now()`,
-        [device, clean, JSON.stringify(history), installed, installed ? 'app' : 'browser', src, ping ? 0 : 1]
+               fingerprint_hash = COALESCE(EXCLUDED.fingerprint_hash, public.registered_devices.fingerprint_hash),
+               device_label = COALESCE(EXCLUDED.device_label, public.registered_devices.device_label),
+               last_event = COALESCE(EXCLUDED.last_event, public.registered_devices.last_event),
+               last_event_at = CASE WHEN EXCLUDED.last_event IS NULL THEN public.registered_devices.last_event_at ELSE now() END,
+               last_seen = now(),
+               last_ping = CASE WHEN EXCLUDED.last_event='exit' THEN public.registered_devices.last_ping ELSE now() END`,
+        [device, event === 'exit' ? null : clean, JSON.stringify(history), installed, installed ? 'app' : 'browser', src, (ping || event === 'exit') ? 0 : 1, fp, label, event]
       );
+      if (event) {
+        await getPgPool().query('INSERT INTO public.registered_activity (device_key,event,source) VALUES ($1,$2,$3)',[device,event,src]);
+        await getPgPool().query("DELETE FROM public.registered_activity WHERE device_key=$1 AND at < now() - interval '180 days'",[device]);
+      }
     }
   } catch (e) { /* القائمة لا تعطل الدخول أو الإشعار */ }
+  return device;
 }
 async function notifyOwnerNewVisitor(visitorName, mode) {
   const adminPath = (process.env.ADMIN_PATH || '').trim();
@@ -4081,6 +4124,10 @@ app.post('/api/presence', async (req, res) => {
   // من نفس الشبكة (طلب مالك 2026-12-21: بلا حد لإشعارات الدخول).
   if (liveRateLimited('presence:' + clientIp(req), 600)) return res.status(429).json({ ok: false, error: 'rate_limited' });
   const hint = visitorHintFromReq(req);
+  if (body.event === 'exit') {
+    const dev = await recordRegisteredUser(cleanVisitorName(body.visitorName), 'ai', body.standalone === true, body.device, true, {fp:body.fp,label:body.label,event:'exit'});
+    return res.json({ ok:true, device:dev });
+  }
   const result = await recordPresence(
     conversationId,
     cleanVisitorName(body.visitorName),
@@ -4097,11 +4144,11 @@ app.post('/api/presence', async (req, res) => {
   // منع التكرار لنفس الاسم في نفس المكان فقط خلال دقيقة؛ دخول الواجهة ثم
   // الذكاء الاصطناعي يعطي إشعارين، والمجهولون لا يحجب بعضهم بعضاً.
   const aiName = cleanVisitorName(body.visitorName);
-  await recordRegisteredUser(aiName, 'ai', body.standalone === true, body.device, !result.isNewVisitor);
+  const canonDevice = await recordRegisteredUser(aiName, 'ai', body.standalone === true, body.device, !result.isNewVisitor, {fp:body.fp,label:body.label,event:result.isNewVisitor?'enter':null});
   if (result.isNewVisitor && !(aiName && liveRateLimited('entry-dedupe:ai:' + aiName.toLowerCase(), 1))) {
     await notifyOwnerNewVisitor(aiName, body.mode);
   }
-  res.json({ ok: result.ok, saved: result.saved, reason: result.reason });
+  res.json({ ok: result.ok, saved: result.saved, reason: result.reason, device: canonDevice });
 });
 
 // POST /api/entry-notify {source:'games'|'hub'|'install',name?} — إشعار
@@ -4125,16 +4172,18 @@ app.post('/api/entry-notify',async(req,res)=>{
   const adminPath=(process.env.ADMIN_PATH||'').trim();
   const cleanName=cleanVisitorName(req.body&&req.body.name);
   if(req.body&&req.body.ping===true&&liveRateLimited('entry-ping:'+clientIp(req),600))return res.json({ok:true});
-  await recordRegisteredUser(cleanName,src,req.body&&req.body.standalone===true,req.body&&req.body.device,req.body&&req.body.ping===true);
+  const isExit=req.body&&req.body.event==='exit';
+  const canonDevice=await recordRegisteredUser(cleanName,src,req.body&&req.body.standalone===true,req.body&&req.body.device,(req.body&&req.body.ping===true)||isExit,{fp:req.body&&req.body.fp,label:req.body&&req.body.label,event:isExit?'exit':((req.body&&req.body.ping===true)||(req.body&&req.body.registerOnly===true)?null:'enter')});
+  if(isExit)return res.json({ok:true,device:canonDevice});
   // تسجيل فقط: الاسم وصل متأخراً بعد إشعار الدخول (مثلاً من الألعاب إلى
   // الواجهة)، فيُحفظ في «المستخدمون» فوراً دون إشعار دخول مكرر.
-  if(req.body&&req.body.registerOnly===true)return res.json({ok:true,registered:true});
-  if(cleanName&&liveRateLimited('entry-dedupe:'+src+':'+cleanName.toLowerCase(),1))return res.json({ok:true,deduped:true});
+  if(req.body&&req.body.registerOnly===true)return res.json({ok:true,registered:true,device:canonDevice});
+  if(cleanName&&liveRateLimited('entry-dedupe:'+src+':'+cleanName.toLowerCase(),1))return res.json({ok:true,deduped:true,device:canonDevice});
   const who=cleanName||'شخص';
   const title=src==='games'?'🎮 دخول إلى ألعاب مالك':src==='install'?'📲 تثبيت تطبيق mkk':'🏠 دخول إلى واجهة mkk الرئيسية';
   const body=src==='games'?'دخل '+who+' إلى الألعاب':src==='install'?'ثبّت '+who+' التطبيق':'دخل '+who+' إلى الواجهة الرئيسية';
   await sendOwnerPush({title:title,body:body,url:/^[A-Za-z0-9_-]{6,64}$/.test(adminPath)?'/'+adminPath+'/':'/',tag:'mkk-entry-'+src+'-'+Date.now()});
-  res.json({ok:true});
+  res.json({ok:true,device:canonDevice});
 });
 
 // POST /api/registered-users {p} — خانة «المستخدمون» في لوحة تحكم
@@ -4157,7 +4206,9 @@ app.post('/api/registered-users',async(req,res)=>{
     if(!chk.ok||(await chk.json())!==true)return res.status(403).json({ok:false});
     if(!process.env.DATABASE_URL)return res.json({ok:true,users:[]});
     await ensureLiveTables();
-    const dev=await getPgPool().query("SELECT device_key,current_name,pinned_name,name_history,installed,last_mode,last_source,entries,first_seen,last_seen,last_ping,(last_ping>now()-interval '90 seconds') AS online FROM public.registered_devices ORDER BY last_seen DESC LIMIT 500");
+    const dev=await getPgPool().query("SELECT device_key,current_name,pinned_name,name_history,installed,last_mode,last_source,entries,first_seen,last_seen,last_ping,(last_ping>now()-interval '90 seconds') AS online,(fingerprint_hash IS NOT NULL) AS has_fp,device_label,last_event,last_event_at FROM public.registered_devices ORDER BY last_seen DESC LIMIT 500");
+    const act=await getPgPool().query('SELECT device_key,event,source,at FROM public.registered_activity ORDER BY at DESC LIMIT 1000');
+    const actBy={};act.rows.forEach(function(a){(actBy[a.device_key]=actBy[a.device_key]||[]).push({event:a.event,source:a.source,at:a.at})});
     const legacy=await getPgPool().query('SELECT name,pinned_name,installed,last_mode,last_source,entries,first_seen,last_seen FROM public.registered_users ORDER BY last_seen DESC LIMIT 500');
     const crypto=require('crypto');
     const known=new Set();
@@ -4165,7 +4216,7 @@ app.post('/api/registered-users',async(req,res)=>{
       const hist=Array.isArray(d.name_history)?d.name_history:[];
       hist.forEach(function(h){if(h&&h.name)known.add(String(h.name).toLowerCase())});
       if(d.current_name)known.add(String(d.current_name).toLowerCase());
-      return {pinned:d.pinned_name||null,id:'d'+crypto.createHash('sha256').update(d.device_key).digest('hex').slice(0,16),name:d.current_name,history:hist,installed:d.installed,last_mode:d.last_mode,last_source:d.last_source,entries:d.entries,first_seen:d.first_seen,last_seen:d.last_seen,last_ping:d.last_ping,online:d.online===true};
+      return {pinned:d.pinned_name||null,id:'d'+crypto.createHash('sha256').update(d.device_key).digest('hex').slice(0,16),name:d.current_name,history:hist,installed:d.installed,last_mode:d.last_mode,last_source:d.last_source,entries:d.entries,first_seen:d.first_seen,last_seen:d.last_seen,last_ping:d.last_ping,online:d.online===true,has_fp:d.has_fp===true,device_label:d.device_label||null,last_event:d.last_event||null,last_event_at:d.last_event_at||null,activity:(actBy[d.device_key]||[]).slice(0,10)};
     });
     legacy.rows.forEach(function(u){
       if(known.has(String(u.name).toLowerCase()))return;
