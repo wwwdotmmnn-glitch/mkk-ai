@@ -31,8 +31,18 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 const jsonParser = express.json({ limit: '200kb' });
+const beaconTextParser = express.text({ limit: '200kb', type: 'text/plain' });
 const chatJsonParser = express.json({ limit: '5mb' }); // صورة مضغوطة أو ملف (حتى ~3MB) من الزائر لتحليله
 app.use((req, res, next) => {
+  // خروج sendBeacon عند إغلاق الصفحة يصل نصاً بسيطاً حتى لا يحتاج
+  // فحصاً مسبقاً (preflight) قد لا يكتمل والصفحة تُغلق؛ يُقرأ JSON هنا.
+  if ((req.path === '/api/entry-notify' || req.path === '/api/presence')
+      && String(req.headers['content-type'] || '').includes('text/plain')) {
+    return beaconTextParser(req, res, () => {
+      try { req.body = JSON.parse(req.body || '{}'); } catch (e) { req.body = {}; }
+      next();
+    });
+  }
   // Owner voice messages carry base64 audio (up to ~1.5MB), so that one
   // admin route gets its own larger parser below; everything else keeps
   // the small default limit.
@@ -2836,6 +2846,15 @@ async function generativeReply(history, text, settings, attachment) {
 // ---------------------------------------------------------------------------
 app.get('/api/health', async (req, res) => {
   await ensureLiveTables().catch(() => {});
+  let pushOutboxPending = null;
+  if (process.env.DATABASE_URL) {
+    await verifyStaleExitCron(getPgPool()).catch(() => {});
+    try {
+      const pr = await getPgPool().query(
+        'SELECT count(*)::int AS pending FROM public.owner_push_outbox WHERE delivered_at IS NULL AND failed_at IS NULL');
+      pushOutboxPending = pr.rows[0] ? pr.rows[0].pending : null;
+    } catch (e) { /* تشخيص فقط */ }
+  }
   // Diagnostic only (no keys): which Supabase host the server is configured
   // to talk to, so a wrong SUPABASE_URL can be spotted without seeing values.
   let supabaseUrlHost = null;
@@ -2850,6 +2869,8 @@ app.get('/api/health', async (req, res) => {
     supabaseSavingConfigured: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY),
     directDbConfigured: Boolean(process.env.DATABASE_URL),
     staleExitCronConfigured: staleExitCronReady === true,
+    staleExitCronLastRun: staleExitCronLastRun,
+    pushOutboxPending: pushOutboxPending,
     elevenLabsConfigured: Boolean(process.env.ELEVENLABS_API_KEY && (getSettings().activeVoiceId || getSettings().voiceId || process.env.ELEVENLABS_VOICE_ID)),
     fishAudioConfigured: Boolean(process.env.FISH_API_KEY && (getSettings().fishVoiceId || process.env.FISH_VOICE_ID)),
     voiceProvider: getSettings().voiceProvider,
@@ -3576,6 +3597,20 @@ function ensureLiveTables() {
           ) a ON a.event='enter'
          WHERE d.last_ping > now() - interval '2 hours'
         ON CONFLICT (device_key, source) DO NOTHING`);
+      // صندوق إشعارات مالك: كل إشعار دخول/خروج يُحفظ أولاً ثم يُرسل،
+      // وإن ضاع الإرسال يُعاد حتى يصل (الحل الجذري 2026-12-23) بدل
+      // محاولة واحدة تضيع بصمت ولا يعود الاحتياطي بعدها.
+      await pool.query(`CREATE TABLE IF NOT EXISTS public.owner_push_outbox (
+        id uuid PRIMARY KEY,
+        payload jsonb NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        attempts int NOT NULL DEFAULT 0,
+        next_attempt_at timestamptz NOT NULL DEFAULT now(),
+        delivered_at timestamptz,
+        failed_at timestamptz,
+        last_error text
+      )`);
+      await pool.query('CREATE INDEX IF NOT EXISTS owner_push_outbox_due_idx ON public.owner_push_outbox (next_attempt_at) WHERE delivered_at IS NULL AND failed_at IS NULL');
       await setupStaleExitCron(pool).catch(() => {});
       await pool.query(`CREATE TABLE IF NOT EXISTS public.custom_presets (
         id uuid PRIMARY KEY,
@@ -3782,40 +3817,108 @@ function encryptPushPayload(sub, payloadText) {
   const rs = Buffer.alloc(4); rs.writeUInt32BE(4096);
   return Buffer.concat([salt, rs, Buffer.from([serverPub.length]), serverPub, ciphertext]);
 }
-async function sendOwnerPush(payload) {
-  if (!process.env.DATABASE_URL) return { ok: false, sent: 0, reason: 'database_not_configured' };
+async function deliverOwnerPushPayload(payload) {
+  if (!process.env.DATABASE_URL) return { ok: false, sent: 0, reason: 'no_db' };
+  const keys = await getOwnerPushKeys();
+  if (!keys) return { ok: false, sent: 0, reason: 'not_configured' };
+  await ensureLiveTables();
+  const r = await getPgPool().query('SELECT endpoint_hash, encrypted_subscription FROM public.owner_push_subscriptions LIMIT 20');
+  let sent = 0;
+  await Promise.all((r.rows || []).map(async (row) => {
+    let sub;
+    try { sub = pushDecryptJson(row.encrypted_subscription); } catch (e) { return; }
+    if (!validPushEndpoint(sub.endpoint)) return;
+    try {
+      const res = await fetch(sub.endpoint, {
+        method: 'POST',
+        signal: AbortSignal.timeout(5000),
+        headers: {
+          // مهلة يوم كامل حتى يصل الإشعار ولو كان هاتف مالك مقفلاً أو
+          // بلا شبكة لحظتها، وبلا Topic مشترك حتى لا يستبدل إشعارٌ
+          // إشعاراً آخر قبل أن يراه.
+          TTL: '86400', Urgency: 'high',
+          'Content-Encoding': 'aes128gcm',
+          'Content-Type': 'application/octet-stream',
+          Authorization: vapidAuthorization(sub.endpoint, keys),
+        },
+        body: encryptPushPayload(sub, JSON.stringify(payload)),
+      });
+      if (res.ok || res.status === 201) sent += 1;
+      else if (res.status === 404 || res.status === 410) {
+        await getPgPool().query('DELETE FROM public.owner_push_subscriptions WHERE endpoint_hash = $1', [row.endpoint_hash]).catch(() => {});
+      }
+    } catch (e) { /* تُعاد المحاولة من الصندوق */ }
+  }));
+  return { ok: sent > 0, sent, subscriptions: (r.rows || []).length };
+}
+let pushOutboxFlushing = false;
+async function flushOwnerPushOutbox(limit) {
+  if (!process.env.DATABASE_URL || pushOutboxFlushing) return 0;
+  pushOutboxFlushing = true;
+  let delivered = 0;
   try {
-    const keys = await getOwnerPushKeys();
-    if (!keys) return { ok: false, sent: 0, reason: 'not_configured' };
     await ensureLiveTables();
-    const r = await getPgPool().query('SELECT endpoint_hash, encrypted_subscription FROM public.owner_push_subscriptions LIMIT 20');
-    let sent = 0;
-    await Promise.all((r.rows || []).map(async (row) => {
-      let sub;
-      try { sub = pushDecryptJson(row.encrypted_subscription); } catch (e) { return; }
-      if (!validPushEndpoint(sub.endpoint)) return;
-      try {
-        const res = await fetch(sub.endpoint, {
-          method: 'POST',
-          signal: AbortSignal.timeout(5000),
-          headers: {
-            TTL: '60', Urgency: 'high', Topic: 'mkk-visitor',
-            'Content-Encoding': 'aes128gcm',
-            'Content-Type': 'application/octet-stream',
-            Authorization: vapidAuthorization(sub.endpoint, keys),
-          },
-          body: encryptPushPayload(sub, JSON.stringify(payload)),
-        });
-        if (res.ok || res.status === 201) sent += 1;
-        else if (res.status === 404 || res.status === 410) {
-          await getPgPool().query('DELETE FROM public.owner_push_subscriptions WHERE endpoint_hash = $1', [row.endpoint_hash]).catch(() => {});
-        }
-      } catch (e) { /* إشعار فاشل لا يعطّل دخول الزائر */ }
-    }));
-    return { ok: true, sent };
+    // إشعار لم يصل خلال 7 أيام يُغلق ويُسجَّل فاشلاً بدل إعادة أبدية
+    // لإشعار قديم لم يعد يصف لحظته.
+    await getPgPool().query(
+      "UPDATE public.owner_push_outbox SET failed_at = now(), last_error = 'expired_7d' WHERE delivered_at IS NULL AND failed_at IS NULL AND created_at < now() - interval '7 days'"
+    ).catch(() => {});
+    const due = await getPgPool().query(
+      `SELECT id, payload, attempts FROM public.owner_push_outbox
+        WHERE delivered_at IS NULL AND failed_at IS NULL AND next_attempt_at <= now()
+        ORDER BY created_at ASC LIMIT $1`,
+      [Math.max(1, Math.min(200, limit || 50))]
+    );
+    for (const row of (due.rows || [])) {
+      // احجز الصف دقيقتين حتى لا ترسله نسختا خادم معاً.
+      const claim = await getPgPool().query(
+        `UPDATE public.owner_push_outbox
+            SET next_attempt_at = now() + interval '2 minutes'
+          WHERE id = $1 AND delivered_at IS NULL AND failed_at IS NULL AND next_attempt_at <= now()
+          RETURNING id`,
+        [row.id]
+      ).catch(() => ({ rows: [] }));
+      if (!claim.rows.length) continue;
+      let out = { sent: 0 };
+      try { out = await deliverOwnerPushPayload(row.payload); } catch (e) { out = { sent: 0, reason: 'push_error' }; }
+      if (out.sent > 0) {
+        delivered += 1;
+        await getPgPool().query(
+          'UPDATE public.owner_push_outbox SET delivered_at = now(), attempts = attempts + 1, last_error = NULL WHERE id = $1',
+          [row.id]
+        ).catch(() => {});
+      } else {
+        const delays = [1, 2, 5, 15, 30, 60];
+        const mins = delays[Math.min(delays.length - 1, Number(row.attempts) || 0)];
+        await getPgPool().query(
+          `UPDATE public.owner_push_outbox
+              SET attempts = attempts + 1,
+                  next_attempt_at = now() + ($2::int * interval '1 minute'),
+                  last_error = $3
+            WHERE id = $1`,
+          [row.id, mins, String(out.reason || 'not_accepted').slice(0, 80)]
+        ).catch(() => {});
+      }
+    }
+  } catch (e) { /* الصندوق يبقى ويُعاد لاحقاً */ }
+  pushOutboxFlushing = false;
+  return delivered;
+}
+async function sendOwnerPush(payload) {
+  if (!process.env.DATABASE_URL) return { ok: false, sent: 0, reason: 'no_db' };
+  try {
+    await ensureLiveTables();
+    await getPgPool().query(
+      'INSERT INTO public.owner_push_outbox (id, payload) VALUES ($1, $2::jsonb)',
+      [randomUUID(), JSON.stringify(payload)]
+    );
   } catch (e) {
-    return { ok: false, sent: 0, reason: 'push_error' };
+    // إن تعذّر الحفظ نفسه، محاولة مباشرة واحدة خير من لا شيء.
+    try { return await deliverOwnerPushPayload(payload); }
+    catch (e2) { return { ok: false, sent: 0, reason: 'push_error' }; }
   }
+  const delivered = await flushOwnerPushOutbox(50).catch(() => 0);
+  return { ok: true, queued: true, sent: delivered > 0 ? 1 : 0 };
 }
 function cleanDeviceKey(v){v=String(v||'');return /^[A-Za-z0-9_-]{16,80}$/.test(v)?v:null}
 function cleanFingerprint(v){v=String(v||'').toLowerCase();return /^[0-9a-f]{16,64}$/.test(v)?v:null}
@@ -3826,6 +3929,9 @@ async function recordRegisteredUser(name, source, standalone, deviceKey, ping, o
   const fp = cleanFingerprint(opts && opts.fp);
   const label = cleanDeviceLabel(opts && opts.label);
   const event = ['enter','exit'].includes(opts && opts.event) ? opts.event : null;
+  // تتبع خادمي لمن يمنع متصفحه الحفظ: الخادم يصدر علامة والصفحة
+  // تحتفظ بها في ذاكرتها للجلسة، فيُعرف خروجه كغيره بدل دخول بلا خروج.
+  if (!device && opts && opts.serverTrack) device = 's' + randomBytes(12).toString('hex');
   const placePing = Boolean(opts && opts.placePing) || event === 'enter';
   if ((!clean && !device) || !process.env.DATABASE_URL) return device;
   const src = ['hub', 'games', 'ai', 'work', 'install'].includes(source) ? source : 'hub';
@@ -3944,12 +4050,12 @@ async function lastActivityEvent(device,source){
     return r.rows[0]&&r.rows[0].event||null;
   }catch(e){return null}
 }
-async function notifyOwnerExit(who,source){
+async function notifyOwnerExit(who,source,backup){
   if(!(await placeNotificationsEnabled(source)))return;
   const adminPath=(process.env.ADMIN_PATH||'').trim();
   const place=source==='games'?'الألعاب':source==='ai'?'الذكاء الاصطناعي':source==='work'?'موقع الشغل':'الواجهة الرئيسية';
   const title=source==='games'?'🚪 خروج من ألعاب مالك':source==='ai'?'🚪 خروج من mkk Ai':source==='work'?'🚪 خروج من موقع الشغل':'🚪 خروج من واجهة mkk الرئيسية';
-  await sendOwnerPush({title:title,body:'خرج '+who+' من '+place,url:/^[A-Za-z0-9_-]{6,64}$/.test(adminPath)?'/'+adminPath+'/':'/',tag:'mkk-exit-'+source+'-'+Date.now()});
+  await sendOwnerPush({title:title,body:'خرج '+who+' من '+place+(backup?' (اكتُشف بعد انقطاع نبضته)':''),url:/^[A-Za-z0-9_-]{6,64}$/.test(adminPath)?'/'+adminPath+'/':'/',tag:'mkk-exit-'+source+'-'+Date.now()});
 }
 // عمر آخر نبضة للجهاز بالثواني (null إن لا جهاز/لا قاعدة). النبضة كل
 // 30 ثانية في الواجهة/الألعاب/الشغل و12 في الذكاء، فتحديث الصفحة وهو
@@ -3972,8 +4078,8 @@ async function devicePingAgeSeconds(device,source){
 // بالواجهة ولا الألعاب ولا الذكاء ولا الشغل، يُسجَّل خروجه من كل مكان
 // آخر حدثه دخول ويُشعَر مالك به (بمفاتيح إشعارات كل موقع). لا خروج
 // ونبضته تصل. يُستدعى دورياً ومع طلبات الحضور/الدخول؛ قفل استشاري
-// يمنع تكراره بين نسخ الخادم. العالق منذ أكثر من ساعتين (قبل هذا
-// الإصلاح) يُنظَّف سجلّه صامتاً بلا إشعار متأخر.
+// يمنع تكراره بين نسخ الخادم. لا سقف لعدد الإشعارات ولا صمت عن
+// العالق منذ زمن: كل خروج حقيقي يُشعَر به مهما تأخر اكتشافه.
 let staleExitSweepAt=0;
 async function sweepStaleExits(force){
   const now=Date.now();
@@ -4001,11 +4107,11 @@ async function sweepStaleExits(force){
              ON p.device_key=d.device_key AND p.source=a.source
           WHERE COALESCE(p.last_ping,d.last_ping) < now() - interval '60 seconds'
           ORDER BY COALESCE(p.last_ping,d.last_ping) ASC
-          LIMIT 40`);
+          LIMIT 500`);
       for(const row of r.rows){
         await client.query('INSERT INTO public.registered_activity (device_key,event,source) VALUES ($1,$2,$3)',[row.device_key,'exit',row.source]);
         await client.query("UPDATE public.registered_devices SET last_event='exit',last_event_at=now() WHERE device_key=$1",[row.device_key]);
-        if(Number(row.ping_age)<=7200)exits.push(row);
+        exits.push(row);
       }
     }
     await client.query('COMMIT');
@@ -4014,9 +4120,10 @@ async function sweepStaleExits(force){
   }finally{
     if(client)client.release();
   }
-  for(const row of exits.slice(0,20)){
-    await notifyOwnerExit(await pinnedOrCurrentName(row.device_key,null),row.source);
+  for(const row of exits){
+    await notifyOwnerExit(await pinnedOrCurrentName(row.device_key,null),row.source,true);
   }
+  await flushOwnerPushOutbox(200).catch(() => {});
   return exits.length;
 }
 // مهمة داخل قاعدة Supabase نفسها (pg_cron + pg_net، مجاناً ضمن الخطة
@@ -4024,6 +4131,7 @@ async function sweepStaleExits(force){
 // يعمل الخروج الاحتياطي في وقته ولو نام Vercel ولم يدخل أحد بعده.
 // الرمز مشتق من كلمة سر اللوحة ولا يكشفها، والمسار لا يرجع أي بيانات.
 let staleExitCronReady=false;
+let staleExitCronLastRun=null;
 function staleExitCronToken(){
   const pw=(process.env.ADMIN_PASSWORD||'').trim();
   if(!pw)return null;
@@ -4032,9 +4140,9 @@ function staleExitCronToken(){
 async function setupStaleExitCron(pool){
   const token=staleExitCronToken();
   if(!token||!process.env.DATABASE_URL)return false;
-  const version='v1:'+sha256Hex(token).slice(0,16);
+  const version='v2:'+sha256Hex(token).slice(0,16);
   const cur=await pool.query("SELECT value FROM public.app_settings WHERE key='stale_exit_cron'");
-  if(cur.rows.length&&cur.rows[0].value===version){staleExitCronReady=true;return true;}
+  if(cur.rows.length&&cur.rows[0].value===version){await verifyStaleExitCron(pool);return staleExitCronReady;}
   await pool.query('CREATE EXTENSION IF NOT EXISTS pg_cron');
   await pool.query('CREATE EXTENSION IF NOT EXISTS pg_net');
   const command=`SELECT net.http_post(
@@ -4050,6 +4158,10 @@ async function setupStaleExitCron(pool){
          AND (SELECT a.event FROM public.registered_activity a
                WHERE a.device_key=p.device_key AND a.source=p.source
                ORDER BY a.at DESC, a.id DESC LIMIT 1) = 'enter'
+    ) OR EXISTS (
+      SELECT 1 FROM public.owner_push_outbox o
+       WHERE o.delivered_at IS NULL AND o.failed_at IS NULL
+         AND o.next_attempt_at <= now()
     )`;
   await pool.query(`DO $$ BEGIN
       IF EXISTS (SELECT 1 FROM cron.job WHERE jobname='mkk-stale-exit-sweep') THEN
@@ -4060,8 +4172,23 @@ async function setupStaleExitCron(pool){
   await pool.query(`INSERT INTO public.app_settings (key,value,updated_at)
     VALUES ('stale_exit_cron',$1,now())
     ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`,[version]);
-  staleExitCronReady=true;
-  return true;
+  await verifyStaleExitCron(pool);
+  return staleExitCronReady;
+}
+// تحقق فعلي من مهمة قاعدة البيانات: موجودة ومفعّلة وآخر تشغيل لها
+// مسجل، لا مجرد علامة أن الإعداد كُتب مرة.
+async function verifyStaleExitCron(pool){
+  try{
+    const job=await pool.query("SELECT jobid, active FROM cron.job WHERE jobname='mkk-stale-exit-sweep'");
+    staleExitCronReady=Boolean(job.rows.length&&job.rows[0].active);
+    if(job.rows.length){
+      const runs=await pool.query(
+        'SELECT max(COALESCE(end_time,start_time)) AS last_run FROM cron.job_run_details WHERE jobid=$1',
+        [job.rows[0].jobid]);
+      staleExitCronLastRun=runs.rows[0]&&runs.rows[0].last_run?new Date(runs.rows[0].last_run).toISOString():null;
+    }
+  }catch(e){ staleExitCronReady=false; }
+  return staleExitCronReady;
 }
 async function recordPresence(conversationId, visitorName, mode, visitorHint) {
   if (!process.env.DATABASE_URL) return { ok: true, saved: false, reason: 'database_not_configured' };
@@ -4345,16 +4472,17 @@ app.post('/api/presence', async (req, res) => {
   // من نفس الشبكة (طلب مالك 2026-12-21: بلا حد لإشعارات الدخول).
   if (liveRateLimited('presence:' + clientIp(req), 600)) return res.status(429).json({ ok: false, error: 'rate_limited' });
   const hint = visitorHintFromReq(req);
+  const presenceDevice = cleanDeviceKey(body.device) || ('c' + conversationId.replace(/-/g, ''));
   if (body.event === 'exit') {
-    const prevEvent=await lastActivityEvent(body.device,'ai');
+    const prevEvent=await lastActivityEvent(presenceDevice,'ai');
     const duplicateExit=prevEvent==='exit';
-    const dev = await recordRegisteredUser(cleanVisitorName(body.visitorName), 'ai', body.standalone === true, body.device, true, {fp:body.fp,label:body.label,event:duplicateExit?null:'exit',placePing:false});
+    const dev = await recordRegisteredUser(cleanVisitorName(body.visitorName), 'ai', body.standalone === true, presenceDevice, true, {fp:body.fp,label:body.label,event:duplicateExit?null:'exit',placePing:false,serverTrack:true});
     if(!duplicateExit) await notifyOwnerExit(await pinnedOrCurrentName(dev,cleanVisitorName(body.visitorName)),'ai');
     return res.json({ ok:true, device:dev });
   }
   if(body.event==='enter')await sweepStaleExits().catch(()=>{});else sweepStaleExits().catch(()=>{});
   const isReenter=body.event==='enter'&&body.reenter===true;
-  const prevAiEvent=await lastActivityEvent(body.device,'ai');
+  const prevAiEvent=await lastActivityEvent(presenceDevice,'ai');
   const result = await recordPresence(
     conversationId,
     cleanVisitorName(body.visitorName),
@@ -4373,9 +4501,9 @@ app.post('/api/presence', async (req, res) => {
   const aiName = cleanVisitorName(body.visitorName);
   // تحديث صفحة الذكاء وهو ما زال داخلاً (نبضة حديثة وآخر حدث دخول) لا
   // يعطي إشعار دخول مكرراً ولا سجل دخول ثانياً؛ الاستخدام لا يتغير.
-  const refreshDuplicate=!isReenter&&prevAiEvent==='enter'&&((await devicePingAgeSeconds(body.device,'ai'))??999)<=45;
+  const refreshDuplicate=!isReenter&&prevAiEvent==='enter'&&((await devicePingAgeSeconds(presenceDevice,'ai'))??999)<=45;
   const duplicateReenter=(isReenter&&prevAiEvent==='enter')||refreshDuplicate;
-  const canonDevice = await recordRegisteredUser(aiName, 'ai', body.standalone === true, body.device, duplicateReenter||!result.isNewVisitor, {fp:body.fp,label:body.label,event:duplicateReenter?null:((result.isNewVisitor||body.event==='enter')?'enter':null),placePing:true});
+  const canonDevice = await recordRegisteredUser(aiName, 'ai', body.standalone === true, presenceDevice, duplicateReenter||!result.isNewVisitor, {fp:body.fp,label:body.label,event:duplicateReenter?null:((result.isNewVisitor||body.event==='enter')?'enter':null),placePing:true,serverTrack:true});
   // العودة بعد غياب الشاشة (قفل/رئيسية/تطبيق آخر/تبويب آخر) دخول جديد
   // يصل فوراً ولو خلال دقيقة؛ والدخول الأول يبقى بمنع تكرار الدقيقة.
   if (!duplicateReenter && ((isReenter&&prevAiEvent==='exit') || (result.isNewVisitor && !(aiName && liveRateLimited('entry-dedupe:ai:' + aiName.toLowerCase(), 1))))) {
@@ -4418,7 +4546,7 @@ app.post('/api/entry-notify',async(req,res)=>{
   // ولا يتغير استخدامه، الإشعار المكرر فقط يُحجب.
   const refreshDuplicate=isPlainEnter&&prevEvent==='enter'&&((await devicePingAgeSeconds(req.body&&req.body.device,src))??999)<=45;
   const duplicateEvent=(isExit&&prevEvent==='exit')||(isReenter&&prevEvent==='enter')||refreshDuplicate;
-  const canonDevice=await recordRegisteredUser(cleanName,src,req.body&&req.body.standalone===true,req.body&&req.body.device,duplicateEvent||(req.body&&req.body.ping===true)||isExit,{fp:req.body&&req.body.fp,label:req.body&&req.body.label,event:duplicateEvent?null:(isExit?'exit':((req.body&&req.body.ping===true)||(req.body&&req.body.registerOnly===true)?null:'enter')),placePing:!isExit&&((req.body&&req.body.ping===true)||isPlainEnter||isReenter)});
+  const canonDevice=await recordRegisteredUser(cleanName,src,req.body&&req.body.standalone===true,req.body&&req.body.device,duplicateEvent||(req.body&&req.body.ping===true)||isExit,{fp:req.body&&req.body.fp,label:req.body&&req.body.label,event:duplicateEvent?null:(isExit?'exit':((req.body&&req.body.ping===true)||(req.body&&req.body.registerOnly===true)?null:'enter')),placePing:!isExit&&((req.body&&req.body.ping===true)||isPlainEnter||isReenter),serverTrack:!(req.body&&req.body.registerOnly===true)});
   if(isExit){
     if(!duplicateEvent)await notifyOwnerExit(await pinnedOrCurrentName(canonDevice,cleanName),src);
     return res.json({ok:true,device:canonDevice});
@@ -4444,7 +4572,8 @@ app.post('/api/stale-exit-sweep',async(req,res)=>{
   const given=String(req.headers.authorization||'').replace(/^Bearer\s+/i,'');
   if(!token||given.length!==token.length||!timingSafeEqual(Buffer.from(given),Buffer.from(token)))return res.status(403).json({ok:false});
   const exits=await sweepStaleExits(true).catch(()=>0);
-  res.json({ok:true,exits:exits||0});
+  const flushed=await flushOwnerPushOutbox(200).catch(()=>0);
+  res.json({ok:true,exits:exits||0,flushed:flushed||0});
 });
 
 // POST /api/registered-users {p} — خانة «المستخدمون» في لوحة تحكم
@@ -7075,7 +7204,7 @@ app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.ht
 if (process.env.DATABASE_URL) { refreshSettings(); hbPurgeLegacyAuditTable(); }
 // فحص الخروج الاحتياطي دورياً ما دامت نسخة الخادم حية؛ وإن نامت
 // النسخة لعدم النشاط يعمل الفحص مع أول طلب حضور/دخول تالٍ.
-setInterval(() => { sweepStaleExits().catch(() => {}); }, 15000).unref?.();
+setInterval(() => { sweepStaleExits().catch(() => {}); flushOwnerPushOutbox(50).catch(() => {}); }, 15000).unref?.();
 
 if (require.main === module) {
   app.listen(PORT, () => {
