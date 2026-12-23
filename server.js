@@ -4592,6 +4592,36 @@ app.post('/api/stale-exit-sweep',async(req,res)=>{
 // الألعاب نفسها عبر دالة chk في Supabase الألعاب، فلا يراها الزوار.
 const GAMES_SB_URL='https://fkvnhdvhytijboqesabd.supabase.co';
 const GAMES_SB_KEY='sb_publishable_bCiEJwqeUS-TziLEUuHRbQ_vGP75txp';
+// تحقق كلمة سر لوحة الألعاب: دالة chk في Supabase الألعاب بطيئة أحياناً
+// (قيس 8–22 ثانية في 2026-12-23) فكانت مهلة 8 ثوانٍ تقطعها ويظهر
+// «تعذّر جلب المستخدمين». ننتظر حتى 25 ثانية، نعيد مرة إن فشل بسرعة،
+// ونحتفظ بنجاح التحقق 10 دقائق في ذاكرة الخادم (بصمة الكلمة فقط،
+// لا الكلمة نفسها) حتى لا يعاد التحقق البطيء مع كل تحديث.
+const gamesPwOkCache=new Map();
+const gamesPwInFlight=new Map();
+async function verifyGamesPassword(pw){
+  const crypto=require('crypto');
+  const key=crypto.createHash('sha256').update(pw).digest('hex');
+  const hit=gamesPwOkCache.get(key);
+  if(hit&&Date.now()-hit<10*60*1000)return true;
+  if(gamesPwInFlight.has(key))return gamesPwInFlight.get(key);
+  const job=(async()=>{
+    let lastErr=null;
+    for(let attempt=0;attempt<2;attempt++){
+      const started=Date.now();
+      try{
+        const chk=await fetch(GAMES_SB_URL+'/rest/v1/rpc/chk',{method:'POST',signal:AbortSignal.timeout(25000),headers:{apikey:GAMES_SB_KEY,Authorization:'Bearer '+GAMES_SB_KEY,'Content-Type':'application/json'},body:JSON.stringify({p:pw})});
+        if(chk.status>=500)throw new Error('chk_'+chk.status);
+        const ok=chk.ok&&(await chk.json())===true;
+        if(ok)gamesPwOkCache.set(key,Date.now());
+        return ok;
+      }catch(e){lastErr=e;if(Date.now()-started>12000)break;}
+    }
+    throw lastErr||new Error('chk_unavailable');
+  })();
+  gamesPwInFlight.set(key,job);
+  try{return await job;}finally{gamesPwInFlight.delete(key);}
+}
 app.options('/api/registered-users',(req,res)=>{
   if(req.headers.origin==='https://games-one-ashen.vercel.app'){res.setHeader('Access-Control-Allow-Origin',req.headers.origin);res.setHeader('Access-Control-Allow-Methods','POST');res.setHeader('Access-Control-Allow-Headers','Content-Type');res.setHeader('Vary','Origin');}
   res.status(204).end();
@@ -4599,18 +4629,21 @@ app.options('/api/registered-users',(req,res)=>{
 app.post('/api/registered-users',async(req,res)=>{
   if(req.headers.origin!=='https://games-one-ashen.vercel.app')return res.status(403).json({ok:false});
   res.setHeader('Access-Control-Allow-Origin',req.headers.origin);res.setHeader('Vary','Origin');res.setHeader('Cache-Control','no-store');
-  if(liveRateLimited('registered-users:'+clientIp(req),10))return res.status(429).json({ok:false,error:'rate_limited'});
+  if(liveRateLimited('registered-users:'+clientIp(req),30))return res.status(429).json({ok:false,error:'rate_limited'});
   const pw=String((req.body&&req.body.p)||'');
   if(!pw||pw.length>200)return res.status(403).json({ok:false});
   try{
-    const chk=await fetch(GAMES_SB_URL+'/rest/v1/rpc/chk',{method:'POST',signal:AbortSignal.timeout(8000),headers:{apikey:GAMES_SB_KEY,Authorization:'Bearer '+GAMES_SB_KEY,'Content-Type':'application/json'},body:JSON.stringify({p:pw})});
-    if(!chk.ok||(await chk.json())!==true)return res.status(403).json({ok:false});
+    if(!(await verifyGamesPassword(pw)))return res.status(403).json({ok:false});
     if(!process.env.DATABASE_URL)return res.json({ok:true,users:[]});
-    await ensureLiveTables();
-    const dev=await getPgPool().query("SELECT device_key,current_name,pinned_name,name_history,installed,last_mode,last_source,entries,first_seen,last_seen,last_ping,(last_ping>now()-interval '90 seconds') AS online,(fingerprint_hash IS NOT NULL) AS has_fp,device_label,last_event,last_event_at FROM public.registered_devices ORDER BY last_seen DESC LIMIT 500");
-    const act=await getPgPool().query('SELECT device_key,event,source,at FROM public.registered_activity ORDER BY at DESC LIMIT 1000');
+    const runUserQueries=function(){return Promise.all([
+      getPgPool().query("SELECT device_key,current_name,pinned_name,name_history,installed,last_mode,last_source,entries,first_seen,last_seen,last_ping,(last_ping>now()-interval '90 seconds') AS online,(fingerprint_hash IS NOT NULL) AS has_fp,device_label,last_event,last_event_at FROM public.registered_devices ORDER BY last_seen DESC LIMIT 500"),
+      getPgPool().query('SELECT device_key,event,source,at FROM public.registered_activity ORDER BY at DESC LIMIT 1000'),
+      getPgPool().query('SELECT name,pinned_name,installed,last_mode,last_source,entries,first_seen,last_seen FROM public.registered_users ORDER BY last_seen DESC LIMIT 500')
+    ]);};
+    let dev,act,legacy;
+    try{[dev,act,legacy]=await runUserQueries();}
+    catch(e){if(e&&e.code==='42P01'){await ensureLiveTables();[dev,act,legacy]=await runUserQueries();}else throw e;}
     const actBy={};act.rows.forEach(function(a){(actBy[a.device_key]=actBy[a.device_key]||[]).push({event:a.event,source:a.source,at:a.at})});
-    const legacy=await getPgPool().query('SELECT name,pinned_name,installed,last_mode,last_source,entries,first_seen,last_seen FROM public.registered_users ORDER BY last_seen DESC LIMIT 500');
     const crypto=require('crypto');
     const known=new Set();
     const users=dev.rows.map(function(d){
@@ -4644,8 +4677,7 @@ app.post('/api/registered-users/pin',async(req,res)=>{
   if(!pw||pw.length>200||!/^[dn][0-9a-f]{16}$/.test(id))return res.status(403).json({ok:false});
   const pinned=cleanVisitorName(req.body&&req.body.pinned);
   try{
-    const chk=await fetch(GAMES_SB_URL+'/rest/v1/rpc/chk',{method:'POST',signal:AbortSignal.timeout(8000),headers:{apikey:GAMES_SB_KEY,Authorization:'Bearer '+GAMES_SB_KEY,'Content-Type':'application/json'},body:JSON.stringify({p:pw})});
-    if(!chk.ok||(await chk.json())!==true)return res.status(403).json({ok:false});
+    if(!(await verifyGamesPassword(pw)))return res.status(403).json({ok:false});
     if(!process.env.DATABASE_URL)return res.status(502).json({ok:false});
     await ensureLiveTables();
     const crypto=require('crypto');
@@ -4683,8 +4715,7 @@ app.post('/api/registered-users/delete',async(req,res)=>{
   if(action!=='clear-activity-all'&&!/^[dn][0-9a-f]{16}$/.test(id))return res.status(400).json({ok:false});
   if(['clear-activity','clear-activity-all','delete-user'].indexOf(action)<0)return res.status(400).json({ok:false});
   try{
-    const chk=await fetch(GAMES_SB_URL+'/rest/v1/rpc/chk',{method:'POST',signal:AbortSignal.timeout(8000),headers:{apikey:GAMES_SB_KEY,Authorization:'Bearer '+GAMES_SB_KEY,'Content-Type':'application/json'},body:JSON.stringify({p:pw})});
-    if(!chk.ok||(await chk.json())!==true)return res.status(403).json({ok:false});
+    if(!(await verifyGamesPassword(pw)))return res.status(403).json({ok:false});
     if(!process.env.DATABASE_URL)return res.status(502).json({ok:false});
     await ensureLiveTables();
     const pool=getPgPool();
