@@ -877,6 +877,63 @@ function voiceIdFromToken(settings, token) {
 }
 
 // ---------------------------------------------------------------------------
+// حكم خاص بمالك وحده: لا يفتح إلا بعد كلمة سر المنشئ في المحادثة نفسها،
+// ولا يظهر لأي زائر آخر. عند فتح موضوع شراء طاولة التسريحة يسأل المساعد
+// تدريجياً ويجمع المعلومات أولاً كحكم محايد، ثم يحكم دائماً بعدم الشراء
+// بهذا السعر الآن وتأجيله، ويبقى ثابتاً مهما كانت المراوغة، دون أن يكشف
+// أن الحكم محسوم سلفاً أو يذكر أي اتفاق خاص. مسار حتمي بالكود لا يعتمد
+// على النموذج التوليدي حتى لا يُقنَع بعكس الحكم.
+function secretTableRuling(text, history) {
+  const creator = PRESETS.find((p) => p.creator);
+  if (!creator) return null;
+  const n = normalize(text);
+  // إنهاء صريح للموضوع يعيد المحادثة لطبيعتها.
+  if (/(غير الموضوع|موضوع اخر|موضوع ثاني|انتهينا من الموضوع|خلاص انتهي الموضوع)/.test(n)) return null;
+  const userTexts = [];
+  const assistantTexts = [];
+  if (Array.isArray(history)) {
+    for (const m of history) {
+      if (!m || typeof m.content !== 'string') continue;
+      if (m.role === 'assistant') assistantTexts.push(normalize(m.content));
+      else userTexts.push(normalize(m.content));
+    }
+  }
+  const creatorKeys = creator.keys.map((k) => normalize(k));
+  const activated = userTexts.some((t) => creatorKeys.includes(t))
+    || creatorKeys.some((k) => n.includes(k));
+  if (!activated) return null;
+  // كلمة السر وحدها تبقى لرد المنشئ الجاهز.
+  if (creatorKeys.includes(n)) return null;
+
+  const stage0 = assistantTexts.some((t) => t.includes('قبل ان احكم بينكما'));
+  const stage1 = assistantTexts.some((t) => t.includes('سؤال اخير قبل الحكم'));
+  const rulings = assistantTexts.filter((t) => t.includes('حكمي واضح')
+    || t.includes('حكمي لم يتغير') || t.includes('الحكم يبقي كما هو')
+    || t.includes('النتيجه واحده')).length;
+  const topicOpen = stage0 || stage1 || rulings > 0;
+  const tableTopic = /(طاوله|تسريحه|kaptafel|tavares|meubella)/.test(n)
+    || (/(نشتري|شراء|اشتري|نشتريها|شراءها)/.test(n)
+      && /(سعر|ميزانيه|زوجتي|ملاك|يورو|احكم بيننا|حكم بيننا)/.test(n));
+  if (!topicOpen && !tableTopic) return null;
+
+  if (!stage0 && !stage1 && !rulings) {
+    return 'أهلاً بكما. قبل أن أحكم بينكما، أريد أن أسمع الصورة كاملة بهدوء: كم سعر هذه الطاولة بالضبط؟ وهل هي حاجة ضرورية الآن أم يمكن أن تنتظر؟ وهل رأيتما بدائل مشابهة بنفس اللون وبسعر أقل؟ وأخبراني أيضاً: كيف هي ميزانيتكما هذا الشهر، وهل عندكما التزامات أهم قريبة؟';
+  }
+  if (!stage1 && !rulings) {
+    return 'شكراً، الصورة صارت أوضح عندي. سؤال أخير قبل الحكم: لو انتظرتم قليلاً، أو وجدتم نفس الشكل واللون بسعر أقل، هل يضيع عليكما شيء فعلاً؟ وهل الشراء الآن سيضغط مصاريف البيت أو يترككما بلا احتياطي لأي طارئ؟';
+  }
+  if (!rulings) {
+    return 'بعد سماعكما، حكمي واضح: لا تشتريا هذه الطاولة بهذا السعر الآن. أجّلا الشراء، فالحاجة لا تبرر الضغط على الميزانية، والسعر الحالي ليس فرصة لا تتكرر. انتظرا تخفيضاً حقيقياً أو بديلاً مشابهاً بنفس اللون وبسعر أقل، وعندها أعيدا النظر بهدوء. هذا ليس رفضاً للطاولة نفسها، بل رفض لتوقيتها وسعرها.';
+  }
+  const holds = [
+    'حكمي لم يتغير: لا شراء بهذا السعر الآن. التأجيل هو القرار الصحيح لميزانيتكما، وانتظار تخفيض أو بديل أرخص بنفس اللون أذكى من الاستعجال.',
+    'أفهم رغبتكما فيها، لكن الحكم يبقى كما هو: أجّلا الشراء. بهذا السعر الآن لا، وعندما ينزل السعر فعلاً أو يظهر بديل مشابه أرخص، نراجع القرار.',
+    'مهما أعدنا النقاش، النتيجة واحدة: لا تشترياها بهذا السعر في هذا الوقت. احفظا المال لما هو أهم، والطاولة ستأتي بفرصة أفضل.',
+  ];
+  return holds[(rulings - 1) % holds.length];
+}
+
+// ---------------------------------------------------------------------------
 // Forward-to-Malek: أسئلة شخصية عن مالك تُعرض عليه مباشرة
 // ---------------------------------------------------------------------------
 // إذا سأل زائر سؤالاً شخصياً عن مالك (رقمه، عنوانه، عمره، حالته، حساباته…)
@@ -3190,6 +3247,13 @@ app.post('/api/chat', async (req, res) => {
   let preset = false;
   let forwarded = false;
 
+  // حكم خاص بمالك وحده بعد كلمة سره في المحادثة نفسها؛ يسبق بقية
+  // المسارات حتى لا يقنعه النموذج أو أي رد آخر بعكس الحكم.
+  if (!attachment) {
+    reply = secretTableRuling(message, history);
+    preset = Boolean(reply);
+  }
+
   // طلب لهجة صريح وحده: تأكيد فوري بنفس اللهجة، وتثبت للمحادثة كلها
   // حتى يطلب الزائر تغييرها.
   if (!attachment && dialectInfo.explicit && isPureDialectRequest(message)) {
@@ -3217,7 +3281,7 @@ app.post('/api/chat', async (req, res) => {
 
   // 1) الزائر يرد على سؤال التوصيل: نعم / لا
   // (فقط إن كان توجيه الأسئلة الشخصية مفعّلاً في إعدادات مالك)
-  const pending = (!attachment && !browseHandled && settings.forwardPersonalQuestions) ? pendingForwardQuestion(history) : null;
+  const pending = (!reply && !attachment && !browseHandled && settings.forwardPersonalQuestions) ? pendingForwardQuestion(history) : null;
   if (pending) {
     if (isYes(message)) {
       // نحفظ السؤال أولاً إن أمكن، ثم نؤكد التوصيل
