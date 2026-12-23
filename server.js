@@ -827,8 +827,16 @@ function isWifePassphrase(text) {
   return Boolean(wife && wife.keys.some((k) => normalize(k) === normalize(text)));
 }
 function wifeSessionVoiceId(settings) {
-  const v = (settings.voices || []).find((x) => ['ملاك', 'malak'].includes(normalize(x.name)));
-  return v ? v.voiceId : '';
+  // مطابقة متسامحة للاسم: «ملاك» أو Malak وحدهما أو داخل اسم أطول
+  // مثل «صوت ملاك»، حتى لا يتعطل التحويل بسبب تسمية مالك في لوحته.
+  const list = settings.voices || [];
+  const exact = list.find((x) => ['ملاك', 'malak'].includes(normalize(x.name)));
+  if (exact) return exact.voiceId;
+  const partial = list.find((x) => {
+    const n = normalize(x.name);
+    return n.includes('ملاك') || n.includes('malak');
+  });
+  return partial ? partial.voiceId : '';
 }
 // حماية قوية لصوت ملاك: المعرّف الخام وحده لا يكفي أبداً، حتى لو عرفه
 // مهاجم. الخادم يصدر توكن جلسة موقّعاً HMAC فقط عند مطابقة كلمة سر ملاك
@@ -2885,6 +2893,9 @@ app.get('/api/health', async (req, res) => {
     hiddenBrowserMode: 'internal-vercel', // Chromium داخل الموقع نفسه، بلا حساب خارجي
     webSearchEnabled: getSettings().webSearchEnabled !== false,
     clonedVoiceEnabled: getSettings().clonedVoiceEnabled,
+    // تشخيص فقط (نعم/لا، بلا اسم أو معرف): هل صوت ملاك مسجل في قائمة
+    // اللوحة فيتحول صوت جلستها عند كلمة سرها؟
+    wifeVoiceConfigured: Boolean(wifeSessionVoiceId(await ensureFreshSettings())),
     generativeReplies: Boolean(process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY),
     supabaseUrlHost,
   });
