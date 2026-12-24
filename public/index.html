@@ -292,7 +292,7 @@
       copy.type = 'button';
       copy.textContent = T('copy');
       copy.onclick = function () {
-        if (navigator.clipboard) navigator.clipboard.writeText(text);
+        if (navigator.clipboard) navigator.clipboard.writeText(span.textContent);
         copy.textContent = T('copied');
         setTimeout(function () { copy.textContent = T('copy'); }, 1500);
       };
@@ -300,6 +300,54 @@
     }
     messagesEl.appendChild(div);
     messagesEl.scrollTop = messagesEl.scrollHeight;
+    return div;
+  }
+
+  // القراءة المتدفقة: طلب الرد أجزاءً (NDJSON) فتظهر أول جملة فور
+  // وصولها بينما الباقي يصل. إن رد الخادم JSON عادياً (تحكّم مالك أو
+  // خطأ) يرجع كما هو دون أجزاء. onChunk(text) لكل جزء، onMeta للبيانات
+  // الأولى (منها توكن صوت ملاك قبل أول جملة).
+  function streamChat(payload, onChunk, onMeta) {
+    payload.stream = true;
+    return fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).then(function (r) {
+      var ct = (r.headers.get('content-type') || '').toLowerCase();
+      if (ct.indexOf('ndjson') === -1 || !r.body || !r.body.getReader) {
+        return r.json().then(function (d) { return { data: d, streamed: false, fullText: '' }; });
+      }
+      var reader = r.body.getReader();
+      var decoder = new TextDecoder();
+      var buf = '', fullText = '', doneData = null;
+      function handleLine(line) {
+        line = line.trim();
+        if (!line) return;
+        var obj;
+        try { obj = JSON.parse(line); } catch (e) { return; }
+        if (obj.type === 'meta') { if (onMeta) onMeta(obj); }
+        else if (obj.type === 'chunk' && obj.text) { fullText += obj.text; if (onChunk) onChunk(obj.text, fullText); }
+        else if (obj.type === 'done') { doneData = obj; }
+      }
+      function pump() {
+        return reader.read().then(function (res) {
+          if (res.done) {
+            buf += decoder.decode();
+            if (buf.trim()) handleLine(buf);
+            return { data: doneData, streamed: true, fullText: fullText };
+          }
+          buf += decoder.decode(res.value, { stream: true });
+          var idx;
+          while ((idx = buf.indexOf('\n')) !== -1) {
+            handleLine(buf.slice(0, idx));
+            buf = buf.slice(idx + 1);
+          }
+          return pump();
+        });
+      }
+      return pump();
+    });
   }
 
   // إعدادات العرض من لوحة مالك (الاسم، الترحيب، نصوص الموقع، النطق).
@@ -617,11 +665,23 @@
     thinking.textContent = T('thinking');
     messagesEl.appendChild(thinking);
     messagesEl.scrollTop = messagesEl.scrollHeight;
-    fetch('/api/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: message, history: history.slice(-pub.historyMessages), conversationId: conversationId, visitorName: visitorName, lang: voiceLanguage, ...dialectStateFields(), file: attachmentToSend ? { name: attachmentToSend.name, mimeType: attachmentToSend.mimeType, data: attachmentToSend.data } : undefined })
-    }).then(function (r) { return r.json(); }).then(function (d) {
+    var streamBubble = null, streamSpan = null, streamedReply = '';
+    streamChat({ message: message, history: history.slice(-pub.historyMessages), conversationId: conversationId, visitorName: visitorName, lang: voiceLanguage, ...dialectStateFields(), file: attachmentToSend ? { name: attachmentToSend.name, mimeType: attachmentToSend.mimeType, data: attachmentToSend.data } : undefined },
+      function (chunk, full) {
+        // أول جزء مكتمل يظهر فوراً مكان «يفكر…»، والباقي يُضاف إليه.
+        streamedReply = full;
+        if (!streamBubble) {
+          thinking.remove();
+          streamBubble = addMessage('assistant', full);
+          streamSpan = streamBubble.querySelector('span');
+        } else if (streamSpan) {
+          streamSpan.textContent = full;
+        }
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+      },
+      function (meta) { applyDialect(meta); applySessionVoice(meta); if (meta.conversationId) conversationId = meta.conversationId; }
+    ).then(function (result) {
+      var d = result.data;
       applyDialect(d);
       applySessionVoice(d);
       if (d && d.conversationId) conversationId = d.conversationId;
@@ -632,12 +692,23 @@
         waitForOwnerReply(thinking, message);
         return;
       }
-      thinking.remove();
-      var reply = (d && d.reply) ? d.reply : ((d && d.error) ? d.error : T('noReply'));
-      addMessage('assistant', reply);
+      var reply = (d && d.reply) ? d.reply : (streamedReply || ((d && d.error) ? d.error : T('noReply')));
+      if (streamBubble) {
+        if (streamSpan) streamSpan.textContent = reply;
+      } else {
+        thinking.remove();
+        addMessage('assistant', reply);
+      }
       history.push({ role: 'assistant', content: reply });
-      if (d && d.saved === false) saveVisit([{ role: 'user', content: savedUserContent }, { role: 'assistant', content: reply }]);
+      if (!d || d.saved === false) saveVisit([{ role: 'user', content: savedUserContent }, { role: 'assistant', content: reply }]);
     }).catch(function () {
+      if (streamedReply) {
+        // انقطع التدفق بعد وصول جزء: يبقى ما وصل ظاهراً ويُحفظ،
+        // ولا نستبدله برسالة خطأ فوق كلام قرأه الزائر فعلاً.
+        history.push({ role: 'assistant', content: streamedReply });
+        saveVisit([{ role: 'user', content: savedUserContent }, { role: 'assistant', content: streamedReply }]);
+        return;
+      }
       thinking.remove();
       if (!navigator.onLine) {
         showOffline();
@@ -920,23 +991,14 @@
     cancelScheduledFiller();
     cancelLongFiller();
     fillerWaiting = true;
-    // رد قريب: عبارة قصيرة فقط. انتظار طويل فعلاً: عبارة أطول طبيعية
-    // بعد انتهاء القصيرة، فلا صمت طويل ولا عبارة طويلة بلا داعٍ.
+    // جملة واحدة قصيرة فقط إن تأخر الرد، ولا شيء إن كان جاهزاً.
+    // جملة انتظار واحدة فقط بطلب مالك: إن وصل أول جزء من الرد قبل
+    // 900ms تُلغى فلا تُقال أبداً، وإن تأخر الرد تُقال مرة واحدة
+    // ولا تتبعها عبارة ثانية مهما طال الانتظار بعدها.
     fillerTimer = setTimeout(function () {
       fillerTimer = null;
       if (fillerWaiting) playFiller(said, 'short');
     }, 900);
-    fillerLongTimer = setTimeout(function () {
-      fillerLongTimer = null;
-      if (!fillerWaiting) return;
-      var gate = fillerGate;
-      if (gate && gate.started && !gate.settled) {
-        gate.promise.then(function () { if (fillerWaiting) playFiller(said, 'long'); });
-      } else if (!gate || gate.settled) {
-        playFiller(said, 'long');
-      }
-      // إن كان صوت القصيرة ما زال يُجهَّز فلا نبدأ الطويلة فوقه.
-    }, 4500);
   }
   function stopFiller() {
     cancelScheduledFiller();
@@ -1046,6 +1108,143 @@
       });
   }
 
+  // ناطق متدفق: يستقبل الرد أجزاءً، ويبدأ قراءة أول جملة مكتملة فوراً
+  // بينما الباقي يصل، ثم يقرأ الجمل التالية بالترتيب دون فجوات مقصودة.
+  // حد النطق القديم محفوظ: أول ~500 حرف تُقرأ أثناء الوصول، وما بعدها
+  // يُحبس حتى النهاية — إن كان الرد كله ضمن الحد يُقرأ كله، وإن طال
+  // تُقال الجملة المضحكة بدل الباقي كما كان.
+  function createStreamSpeaker() {
+    var mySeq = ++speakSeq;
+    var buffer = '', full = '', queue = [], held = [], playing = false;
+    var finished = false, spokenChars = 0, firstStarted = false, funnyQueued = false;
+    var threshold = pub.longReplyThreshold || 800;
+    speaking = true;
+    setCallStatus('speaking');
+    if (recognition) { try { recognition.stop(); } catch (e) {} listening = false; }
+    function alive() { return callActive && !ownerPlaying && mySeq === speakSeq; }
+    function maybeDone() {
+      if (!finished || playing || queue.length) return;
+      if (mySeq === speakSeq) speaking = false;
+      if (callActive && !ownerPlaying) startListening();
+    }
+    function playNext() {
+      if (playing) return;
+      if (!alive()) { queue = []; held = []; if (mySeq === speakSeq && !ownerPlaying) speaking = false; return; }
+      var text = queue.shift();
+      if (!text) { maybeDone(); return; }
+      playing = true;
+      speaking = true;
+      setCallStatus('speaking');
+      function sentenceDone() {
+        playing = false;
+        currentAudio = null;
+        playNext();
+      }
+      function deviceSpeak() {
+        if (!alive()) { sentenceDone(); return; }
+        if (!('speechSynthesis' in window)) { sentenceDone(); return; }
+        var u = new SpeechSynthesisUtterance(text);
+        var detectedLang = detectVoiceLanguage(text);
+        u.lang = detectedLang === 'nl-NL' ? 'nl-NL'
+          : (detectedLang === 'ar-SA' && DIALECT_LOCALES[currentDialect]) ? DIALECT_LOCALES[currentDialect]
+          : (detectedLang || voiceLanguage);
+        u.onend = sentenceDone;
+        u.onerror = sentenceDone;
+        try { window.speechSynthesis.speak(u); } catch (e) { sentenceDone(); }
+      }
+      function startSentence() {
+        if (!alive()) { sentenceDone(); return; }
+        if (!voiceReady) { deviceSpeak(); return; }
+        fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: text, voiceToken: sessionVoiceToken || undefined }) })
+          .then(function (r) { if (!r.ok) throw new Error('voice ' + r.status); var renewed = r.headers.get('X-Session-Voice-Token'); if (renewed) { sessionVoiceToken = renewed; try { sessionStorage.setItem('mkk_session_voice_token', renewed); } catch (e) {} } return r.blob(); })
+          .then(function (blob) {
+            if (!alive()) { sentenceDone(); return; }
+            var audio = new Audio(URL.createObjectURL(blob));
+            currentAudio = audio;
+            audio.onended = sentenceDone;
+            audio.onerror = function () { currentAudio = null; deviceSpeak(); };
+            audio.play().catch(function () { currentAudio = null; deviceSpeak(); });
+          })
+          .catch(function () { if (alive()) deviceSpeak(); else sentenceDone(); });
+      }
+      if (!firstStarted) {
+        firstStarted = true;
+        // عبارة الانتظار الواحدة إن بدأت تُكمل أولاً ولا تُقطع،
+        // وإن لم تبدأ بعد تُلغى ويبدأ الرد فوراً.
+        afterFiller(startSentence);
+      } else {
+        startSentence();
+      }
+    }
+    function enqueue(sentence) {
+      sentence = String(sentence || '').trim();
+      if (!sentence) return;
+      if (spokenChars < 500) {
+        spokenChars += sentence.length;
+        queue.push(sentence);
+        playNext();
+      } else {
+        held.push(sentence);
+      }
+    }
+    function extract(final) {
+      for (;;) {
+        var m = buffer.match(/^([\s\S]*?[.!؟?\u061F\n])(\s+|$)/);
+        if (m && (final || m[2] || buffer.length > m[1].length)) {
+          // لا نقطع عند نقطة في آخر ما وصل إلا عند النهاية، فقد تكون
+          // رقماً عشرياً أو اختصاراً يكتمل في الجزء التالي.
+          if (!final && !m[2] && m[1].length === buffer.length) break;
+          var sentence = m[1];
+          buffer = buffer.slice(m[0].length);
+          enqueue(sentence);
+          continue;
+        }
+        if (!final && buffer.length > 180) {
+          var cut = buffer.lastIndexOf(' ', 180);
+          if (cut > 80) {
+            enqueue(buffer.slice(0, cut));
+            buffer = buffer.slice(cut + 1);
+            continue;
+          }
+        }
+        break;
+      }
+      if (final && buffer.trim()) { enqueue(buffer); buffer = ''; }
+    }
+    return {
+      push: function (chunk) {
+        if (!chunk) return;
+        full += chunk;
+        buffer += chunk;
+        extract(false);
+      },
+      finish: function (fullText) {
+        if (fullText && fullText.length > full.length && fullText.indexOf(full) === 0) {
+          buffer += fullText.slice(full.length);
+          full = fullText;
+        }
+        extract(true);
+        finished = true;
+        if (!queue.length && !playing && !held.length && spokenChars === 0) {
+          // لم يُقرأ شيء بعد (رد بلا جمل مثلاً): النطق القديم كاملاً.
+          if (full.trim()) { speak(full); return; }
+          speaking = false;
+          if (callActive) startListening();
+          return;
+        }
+        if (full.length <= threshold) {
+          held.forEach(function (s2) { queue.push(s2); });
+        } else if (!funnyQueued) {
+          funnyQueued = true;
+          queue.push(/[\u0600-\u06FF]/.test(full) ? pub.funnyLineAr : pub.funnyLineNl);
+        }
+        held = [];
+        playNext();
+        maybeDone();
+      }
+    };
+  }
+
   function speak(fullText) {
     if (!callActive) return;
     var mySpeakSeq = ++speakSeq;
@@ -1142,15 +1341,37 @@
         addMessage('user', said);
         history.push({ role: 'user', content: said });
         setCallStatus('preparing');
-        scheduleFiller(said); // عبارة انتظار فقط إن تأخر الرد عن 900ms
-        fetch('/api/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: said, history: history.slice(-pub.historyMessages), conversationId: conversationId, visitorName: visitorName, lang: voiceLanguage, ...dialectStateFields() })
-        }).then(function (r) { return r.json(); }).then(function (d) {
+        scheduleFiller(said); // جملة انتظار واحدة فقط إن تأخر أول جزء عن 900ms
+        var streamSpeaker = null, voiceBubble = null, voiceSpan = null, streamedVoiceReply = '';
+        streamChat({ message: said, history: history.slice(-pub.historyMessages), conversationId: conversationId, visitorName: visitorName, lang: voiceLanguage, ...dialectStateFields() },
+          function (chunk, full) {
+            // وصل أول جزء: لا عبارة انتظار إن لم تكن بدأت، ولا ثانية أبداً.
+            cancelScheduledFiller();
+            cancelLongFiller();
+            streamedVoiceReply = full;
+            if (!voiceBubble) {
+              voiceBubble = addMessage('assistant', full);
+              voiceSpan = voiceBubble.querySelector('span');
+            } else if (voiceSpan) {
+              voiceSpan.textContent = full;
+            }
+            transcriptEl.textContent = full;
+            messagesEl.scrollTop = messagesEl.scrollHeight;
+            // القراءة تبدأ بأول جملة مكتملة بينما الباقي يصل.
+            if (!streamSpeaker) streamSpeaker = createStreamSpeaker();
+            streamSpeaker.push(chunk);
+          },
+          function (meta) {
+            applyDialect(meta);
+            applySessionVoice(meta); // قبل أول جملة، فيُقال الترحيب بصوت ملاك نفسه
+            if (meta.conversationId) conversationId = meta.conversationId;
+          }
+        ).then(function (result) {
+          var d = result.data;
           cancelScheduledFiller(); // وصل الرد، لا عبارة إن لم تكن بدأت
+          cancelLongFiller();
           applyDialect(d);
-          applySessionVoice(d); // قبل النطق، فيُقال الترحيب بصوت ملاك نفسه
+          applySessionVoice(d);
           if (d && d.conversationId) conversationId = d.conversationId;
           if (d && d.takeover) {
             // مالك يرد بنفسه: لا رد من الذكاء الاصطناعي، ويبقى الزائر
@@ -1162,20 +1383,35 @@
             startListening();
             return;
           }
-          var reply = (d && d.reply) ? d.reply : 'عذراً، تعذّر الحصول على رد الآن.';
-          addMessage('assistant', reply);
+          var reply = (d && d.reply) ? d.reply : (streamedVoiceReply || 'عذراً، تعذّر الحصول على رد الآن.');
+          if (voiceBubble) {
+            if (voiceSpan) voiceSpan.textContent = reply;
+          } else {
+            addMessage('assistant', reply);
+          }
           history.push({ role: 'assistant', content: reply });
           if (d && d.conversationId) conversationId = d.conversationId;
           transcriptEl.textContent = reply;
           // حفظ الدردشة الصوتية في لوحة مالك مثل الكتابية تماماً —
           // كان هذا الحفظ ناقصاً فلا تصل محادثات الصوت إلى اللوحة.
-          if (d && d.saved === false) saveVisit([{ role: 'user', content: said }, { role: 'assistant', content: reply }]);
+          if (!d || d.saved === false) saveVisit([{ role: 'user', content: said }, { role: 'assistant', content: reply }]);
           setCallStatus('speaking');
           processingVoice = false;
-          speak(reply);
+          if (streamSpeaker) streamSpeaker.finish(reply);
+          else speak(reply);
         }).catch(function () {
-          stopFiller();
           processingVoice = false;
+          if (streamedVoiceReply) {
+            // انقطع التدفق بعد وصول جزء: يُكمل نطق ما وصل ويُحفظ،
+            // ولا يُستبدل بخطأ فوق كلام سمعه الزائر فعلاً.
+            cancelScheduledFiller();
+            cancelLongFiller();
+            history.push({ role: 'assistant', content: streamedVoiceReply });
+            saveVisit([{ role: 'user', content: said }, { role: 'assistant', content: streamedVoiceReply }]);
+            if (streamSpeaker) streamSpeaker.finish(streamedVoiceReply);
+            return;
+          }
+          stopFiller();
           speaking = false;
           if (!navigator.onLine) {
             // لا نستأنف الاستماع الآن حتى لا تختفي رسالة الانقطاع فوراً؛
