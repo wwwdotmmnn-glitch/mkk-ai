@@ -520,7 +520,7 @@ function presetAnswer(text, history) {
 // ---------------------------------------------------------------------------
 // الأساس طلب الزائر: إن طلب لهجة صراحة («كلمني بالسورية») نتكلم بها
 // فوراً ونستمر عليها في المحادثة كلها حتى يطلب تغييرها. وإن لم يطلب،
-// أول مرة نتكلم بالفصحى حتى نتأكد مئة بالمئة من لهجة الزائر من كلامه،
+// أول مرة نتكلم بالعربية الطبيعية المفهومة للكل حتى نتأكد مئة بالمئة من لهجة الزائر من كلامه،
 // فلا ننتقل صامتاً: نقطع الموضوع بلطف مرة واحدة فقط في المحادثة —
 // «عفواً على المقاطعة، ممكن أسألك سؤال؟» ثم «هل أنت سوري؟» ثم
 // «ما رأيك نتكلم بلهجتك؟» — وننتظر جوابه قبل التثبيت، ولا نكرر السؤال
@@ -531,6 +531,14 @@ function presetAnswer(text, history) {
 // والهولندية تبقى هولندية كاملة. مالك يستطيع إيقاف الميزة أو اختيار
 // اللهجة الافتراضية من لوحته السرية.
 const DIALECTS = {
+  natural: {
+    label: 'عربية طبيعية', speechLang: 'ar-SA',
+    instruction: 'بعربية طبيعية سهلة يفهمها كل العرب، كلام يومي هادئ وبسيط مثل كلام شخص حقيقي، بجمل قصيرة وكلمات معروفة، بلا فصحى قديمة أو رسمية متكلفة، وبلا لهجة بلد معين، وبلا توتر أو تكلف',
+    confirm: 'تمام، من الآن أكلمك بعربية طبيعية سهلة يفهمها الكل، ونستمر عليها حتى تطلب تغييرها. ماذا تحب أن تسألني؟',
+    fallback: 'عفواً، ما قدرت أجاوبك الآن. جرّب مرة ثانية بعد قليل، وأنا أجاوبك.',
+    names: ['العربيه الطبيعيه', 'عربيه طبيعيه', 'الطبيعيه', 'طبيعيه', 'عربي طبيعي', 'كلام طبيعي'],
+    markers: [],
+  },
   fusha: {
     label: 'الفصحى', speechLang: 'ar-SA',
     instruction: 'بالعربية الفصحى الواضحة',
@@ -714,13 +722,13 @@ function dialectAskFromHistory(history) {
 // لهجته بيقين عالٍ فلا انتقال صامتاً: نسأله بلطف مرة واحدة (إذن،
 // أصل، اقتراح) وننتظر جوابه قبل التثبيت، وإن رفض أو تجاهل السؤال
 // لا نكرره في هذه المحادثة أبداً. وإن لم يتضح شيء فاللهجة الافتراضية
-// من لوحة مالك، وإلا الفصحى.
+// من لوحة مالك، وإلا العربية الطبيعية.
 // يرجع dialect = اللهجة الثابتة لحالة المحادثة، وreplyDialect = لهجة
 // هذا الرد نفسه، وaskReply = نص سؤال اللهجة إن كان هذا الرد هو السؤال.
 function resolveDialect(message, history, settings, clientDialect, clientExplicit, clientState) {
   const previous = DIALECT_KEYS.includes(clientDialect) ? clientDialect : null;
   const previousExplicit = Boolean(previous && clientExplicit);
-  const base = { dialect: null, replyDialect: 'fusha', explicit: false, previous, previousExplicit, pendingDialect: null, dialectAskStage: null, dialectAsked: false, askReply: null };
+  const base = { dialect: null, replyDialect: 'natural', explicit: false, previous, previousExplicit, pendingDialect: null, dialectAskStage: null, dialectAsked: false, askReply: null };
   if (!settings || settings.dialectsEnabled === false) {
     return { ...base, replyDialect: null, dialectAsked: true };
   }
@@ -735,26 +743,26 @@ function resolveDialect(message, history, settings, clientDialect, clientExplici
     if (fromHistory) return { ...base, dialect: fromHistory, replyDialect: fromHistory, explicit: true, dialectAsked: true };
   }
   const fromHistoryAsk = dialectAskFromHistory(history);
-  const clientPending = clientState && DIALECT_KEYS.includes(clientState.dialectPending) && clientState.dialectPending !== 'fusha'
+  const clientPending = clientState && DIALECT_KEYS.includes(clientState.dialectPending) && clientState.dialectPending !== 'fusha' && clientState.dialectPending !== 'natural'
     && DIALECT_ASK_STAGES.includes(clientState.dialectAskStage)
     ? { pending: clientState.dialectPending, stage: clientState.dialectAskStage }
     : null;
   const pending = clientPending || (fromHistoryAsk.pending ? { pending: fromHistoryAsk.pending, stage: fromHistoryAsk.stage } : null);
   const askedAlready = Boolean((clientState && clientState.dialectAsked) || fromHistoryAsk.asked);
-  const defaultReply = DIALECT_KEYS.includes(settings.defaultDialect) ? settings.defaultDialect : 'fusha';
+  const defaultReply = DIALECT_KEYS.includes(settings.defaultDialect) ? settings.defaultDialect : 'natural';
 
   if (pending) {
     const correction = dialectOriginCorrection(message);
     if (correction && pending.stage !== 'permission') {
       // «أنا يمني» تصحيح أو تأكيد للأصل: نقترح لهجته هو مباشرة.
-      return { ...base, replyDialect: 'fusha', pendingDialect: correction, dialectAskStage: 'propose', dialectAsked: true, askReply: dialectAskReply('propose', correction) };
+      return { ...base, replyDialect: defaultReply, pendingDialect: correction, dialectAskStage: 'propose', dialectAsked: true, askReply: dialectAskReply('propose', correction) };
     }
     if (isDialectYes(message)) {
       if (pending.stage === 'permission') {
-        return { ...base, replyDialect: 'fusha', pendingDialect: pending.pending, dialectAskStage: 'origin', dialectAsked: true, askReply: dialectAskReply('origin', pending.pending) };
+        return { ...base, replyDialect: defaultReply, pendingDialect: pending.pending, dialectAskStage: 'origin', dialectAsked: true, askReply: dialectAskReply('origin', pending.pending) };
       }
       if (pending.stage === 'origin') {
-        return { ...base, replyDialect: 'fusha', pendingDialect: pending.pending, dialectAskStage: 'propose', dialectAsked: true, askReply: dialectAskReply('propose', pending.pending) };
+        return { ...base, replyDialect: defaultReply, pendingDialect: pending.pending, dialectAskStage: 'propose', dialectAsked: true, askReply: dialectAskReply('propose', pending.pending) };
       }
       // وافق على الاقتراح: الآن فقط تثبت اللهجة، ونؤكد بها ونكمل.
       return { ...base, dialect: pending.pending, replyDialect: pending.pending, explicit: false, dialectAsked: true, askReply: DIALECTS[pending.pending].confirm };
@@ -767,7 +775,7 @@ function resolveDialect(message, history, settings, clientDialect, clientExplici
   }
 
   if (!askedAlready) {
-    // أول ظهور للهجة: هذا الرد بالفصحى كما طلب مالك حتى نتأكد،
+    // أول ظهور للهجة: هذا الرد بالعربية الطبيعية كما طلب مالك حتى نتأكد،
     // والسؤال بلطف يأتي في الرد التالي قبل أي انتقال.
     let detected = null;
     for (let i = priorUser.length - 1; i >= 0; i--) {
@@ -776,7 +784,7 @@ function resolveDialect(message, history, settings, clientDialect, clientExplici
     }
     if (!detected) {
       const now = detectDialect(message);
-      if (now && now !== 'fusha') return { ...base, replyDialect: 'fusha' };
+      if (now && now !== 'fusha' && now !== 'natural') return { ...base, replyDialect: defaultReply };
     }
     if (detected && detected !== 'fusha') {
       // لا نقطع رداً معداً/هوية ولا طلب تصفح أو مرفقاً؛ نؤجل السؤال
@@ -786,9 +794,9 @@ function resolveDialect(message, history, settings, clientDialect, clientExplici
         || extractBrowseUrls(message).length > 0
         || Boolean(browseSearchQuery(message));
       if (!defer) {
-        return { ...base, replyDialect: 'fusha', pendingDialect: detected, dialectAskStage: 'permission', dialectAsked: true, askReply: dialectAskReply('permission', detected) };
+        return { ...base, replyDialect: defaultReply, pendingDialect: detected, dialectAskStage: 'permission', dialectAsked: true, askReply: dialectAskReply('permission', detected) };
       }
-      return { ...base, replyDialect: 'fusha' };
+      return { ...base, replyDialect: defaultReply };
     }
   }
   // الافتراضية لهجة هذا الرد فقط، لا تثبت في الحالة.
@@ -808,7 +816,7 @@ function isPureDialectRequest(message) {
 function dialectInstruction(settings) {
   if (!settings || settings.ownerMode) return '';
   if (settings.dialectsEnabled === false) {
-    return ' إن كتب الزائر بالعربية فأجب بالعربية الفصحى الواضحة. ';
+    return ' إن كتب الزائر بالعربية فأجب بعربية طبيعية سهلة يفهمها كل العرب، كلام يومي هادئ وبسيط، بلا فصحى قديمة أو رسمية متكلفة وبلا لهجة بلد معين. ';
   }
   const d = DIALECTS[settings.dialect];
   if (!d) return '';
@@ -1127,7 +1135,8 @@ function defaultSettings() {
     notifyAiEnabled: true,
     notifyWorkEnabled: true,
     replyStyle: 'default', // اختيار أسلوب واحد: default الافتراضي المختار الآن، أو gentle الرقيق الحنون العاطفي؛ مالك يختار من لوحته
-    defaultDialect: 'all', // all = جميع اللهجات مفعلة حسب طلب الزائر ولهجته، وإلا لهجة افتراضية عند عدم الوضوح
+    defaultDialect: 'natural', // العربية الطبيعية مفعلة الآن بطلب مالك؛ all = جميع اللهجات حسب طلب الزائر ولهجته، وإلا لهجة افتراضية عند عدم الوضوح
+    naturalDialectActivated: false, // علامة ترحيل مرة واحدة: تفعيل العربية الطبيعية الآن دون منع مالك من اختيار غيرها لاحقاً
     fillerEnabled: true, // عبارات ملء الانتظار في الدردشة الصوتية
     clonedVoiceEnabled: true,
     ttsModel: process.env.ELEVENLABS_MODEL_ID || 'eleven_multilingual_v2',
@@ -1207,6 +1216,21 @@ async function refreshSettings() {
     if (merged.identityAnswerAr === 'أنا مساعد ذكاء اصطناعي تم تصميمي من قبل مالك الخياط.') merged.identityAnswerAr = IDENTITY_ANSWER;
     if (merged.identityAnswerNl === 'Ik ben mkk Ai, een AI-assistent ontworpen door Malek Al-Khayat.') merged.identityAnswerNl = defaultSettings().identityAnswerNl;
     if (merged.welcomeMessage === 'أهلاً بك في mkk Ai! كيف أستطيع مساعدتك اليوم؟') merged.welcomeMessage = defaultSettings().welcomeMessage;
+    // تفعيل العربية الطبيعية الآن بطلب مالك (2026-12-24): مرة واحدة فقط،
+    // ثم يبقى اختياره الحر من اللوحة بعدها كما هو ولا يُفرض عليه مجدداً.
+    if (merged.naturalDialectActivated !== true) {
+      merged.defaultDialect = 'natural';
+      merged.naturalDialectActivated = true;
+      try {
+        for (const [key, value] of [['defaultDialect', 'natural'], ['naturalDialectActivated', true]]) {
+          await pool.query(
+            `INSERT INTO public.app_settings (key, value, updated_at) VALUES ($1, $2, now())
+             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+            [key, JSON.stringify(value)]
+          );
+        }
+      } catch (e) { /* تبقى مفعلة في ذاكرة هذه النسخة، وتُحاول الحفظ لاحقاً */ }
+    }
     settingsCache = {
       settings: merged,
       customPresets: (pRows.rows || []).map((r) => ({
@@ -1325,6 +1349,7 @@ function sanitizeSettings(input) {
   if ((err = str('replyStyle', 20, 'أسلوب الرد'))) return { error: err };
   if (!['default', 'gentle'].includes(out.replyStyle)) return { error: '«أسلوب الرد» غير معروف. اختر الأسلوب الافتراضي أو الأسلوب الرقيق.' };
   if ((err = str('defaultDialect', 20, 'اللهجة الافتراضية'))) return { error: err };
+  if ((err = bool('naturalDialectActivated', 'تفعيل العربية الطبيعية'))) return { error: err };
   if (!['all', 'auto', ...DIALECT_KEYS].includes(out.defaultDialect)) return { error: '«اللهجة الافتراضية» غير معروفة. اختر من القائمة.' };
   if ((err = bool('fillerEnabled', 'عبارات ملء الانتظار'))) return { error: err };
   if ((err = str('ttsModel', 64, 'نموذج الصوت'))) return { error: err };
@@ -3270,7 +3295,7 @@ app.post('/api/chat', async (req, res) => {
 
   const history = (req.body && req.body.history) || [];
   const baseSettings = await freshSettingsForChat();
-  // لهجة المحادثة: طلب الزائر الصريح أولاً ويستمر، وإلا فصحى حتى
+  // لهجة المحادثة: طلب الزائر الصريح أولاً ويستمر، وإلا عربية طبيعية حتى
   // نتأكد من لهجته، ثم نسأله بلطف مرة واحدة وننتظر جوابه قبل التثبيت.
   const dialectInfo = resolveDialect(
     message, history, baseSettings,
