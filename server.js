@@ -533,7 +533,7 @@ function presetAnswer(text, history) {
 const DIALECTS = {
   natural: {
     label: 'عربية طبيعية', speechLang: 'ar-SA',
-    instruction: 'بعربية طبيعية سهلة يفهمها كل العرب، كلام يومي هادئ وبسيط مثل كلام شخص حقيقي، بجمل قصيرة وكلمات معروفة، بلا فصحى قديمة أو رسمية متكلفة، وبلا لهجة بلد معين، وبلا توتر أو تكلف',
+    instruction: 'بعربية طبيعية سهلة يفهمها كل العرب، كلام يومي هادئ وبسيط مثل كلام شخص حقيقي، بجمل قصيرة وكلمات معروفة، بلا فصحى قديمة أو رسمية متكلفة، وبلا لهجة بلد معين وبلا توتر أو تكلف، فلا تستعمل كلمات محلية مثل «ماية، عشان، كده، هلق، شنو، بزاف»، بل قل «ماء، لأن، هكذا، الآن، ماذا، كثيراً»',
     confirm: 'تمام، من الآن أكلمك بعربية طبيعية سهلة يفهمها الكل، ونستمر عليها حتى تطلب تغييرها. ماذا تحب أن تسألني؟',
     fallback: 'عفواً، ما قدرت أجاوبك الآن. جرّب مرة ثانية بعد قليل، وأنا أجاوبك.',
     names: ['العربيه الطبيعيه', 'عربيه طبيعيه', 'الطبيعيه', 'طبيعيه', 'عربي طبيعي', 'كلام طبيعي'],
@@ -1911,6 +1911,18 @@ function parseAttachment(raw) {
   return { attachment };
 }
 
+// حد عملي لطول الرد العادي بطلب مالك: الفكرة فقط. يبقى الحد الكامل
+// عند طلب التفصيل/الكتابة/الترجمة/الخطوات، أو موضوع طبي/سلامة، أو مرفق.
+function replyTokenLimit(settings, text, attachment) {
+  const full = Number(settings && settings.maxReplyTokens) || 600;
+  if (attachment || (settings && settings.ownerMode)) return full;
+  const t = normalize(text);
+  if (String(text || '').length > 500) return full;
+  if (/(بالتفصيل|تفصيلا|اشرح بالتفصيل|خطوات|كيف اعمل|كيف افعل|كيف اصنع|اكتب|ترجم|قصه|رساله|مقال|قائمه|امثله|مثال|قارن|حلل|برمج|كود|uitleg|stappen|schrijf|vertaal|lijst|voorbeeld|vergelijk)/.test(t)) return full;
+  if (/(^| )(الم|مرض|دواء|علاج|اعراض|حامل|نزيف|حمي|صداع|pijn|ziek|medicijn|koorts)( |$)/.test(t)) return Math.min(full, 320);
+  return Math.min(full, 140);
+}
+
 async function geminiReply(history, text, settings, image, onChunk) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) return null;
@@ -1955,7 +1967,7 @@ async function geminiReply(history, text, settings, image, onChunk) {
       // إنه لا يستطيع البحث واعتذر بدل الإجابة من معرفته.
       system_instruction: { parts: [{ text: withSearch ? instruction : plainInstruction }] },
       contents,
-      generationConfig: { temperature: settings.temperature, maxOutputTokens: attachment ? Math.min(2000, Math.max(settings.maxReplyTokens, 1200)) : settings.maxReplyTokens },
+      generationConfig: { temperature: settings.temperature, maxOutputTokens: attachment ? Math.min(2000, Math.max(settings.maxReplyTokens, 1200)) : replyTokenLimit(settings, text, attachment) },
     };
     // صيغة REST في generateContent هي googleSearch (camelCase)، أما
     // google_search فصيغة SDK بايثون وواجهة Interactions، ويرفضها
@@ -2982,7 +2994,7 @@ async function generativeReply(history, text, settings, attachment, onChunk) {
           { role: 'user', content: openaiUser },
         ],
         temperature: settings.temperature,
-        max_tokens: settings.maxReplyTokens,
+        max_tokens: attachment ? Math.min(2000, Math.max(settings.maxReplyTokens, 1200)) : replyTokenLimit(settings, text, attachment),
       }),
     });
     if (!res.ok) return null;
@@ -7461,7 +7473,7 @@ if (require.main === module) {
 module.exports = app;
 module.exports.browseTool = { isPrivateIp, validateBrowseUrl, extractPageText, extractBrowseUrls, browseSearchQuery, fetchBrowsePage, fetchBrowseOnce, browseSearch };
 // للاختبار المحلي فقط (لا مسار HTTP): اللهجات العربية.
-module.exports.dialects = { DIALECTS, DIALECT_KEYS, explicitDialectRequest, detectDialect, resolveDialect, isPureDialectRequest, dialectInstruction, dialectAskReply, isDialectYes, isDialectNo, dialectOriginCorrection, dialectAskFromHistory, systemInstruction, defaultSettings, sanitizeSettings };
+module.exports.dialects = { DIALECTS, DIALECT_KEYS, explicitDialectRequest, detectDialect, resolveDialect, isPureDialectRequest, dialectInstruction, dialectAskReply, replyTokenLimit, isDialectYes, isDialectNo, dialectOriginCorrection, dialectAskFromHistory, systemInstruction, defaultSettings, sanitizeSettings };
 // للاختبار المحلي فقط (لا مسار HTTP): أوامر المتصفح الخفي وتشغيلته الداخلية.
 module.exports.hiddenBrowser = {
   hiddenBrowserCommand, hiddenBrowserTakeover, hbIssueTakeover, ownerBrowser, hbQuickBlocked, extractOwnerBrowserUrls, _hbRun: hbRun,
