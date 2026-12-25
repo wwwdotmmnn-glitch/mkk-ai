@@ -3058,6 +3058,7 @@ app.get('/api/health', async (req, res) => {
     wifeVoiceConfigured: Boolean(wifeSessionVoiceId(await ensureFreshSettings())),
     generativeReplies: Boolean(process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY),
     streamingReplies: true,
+    welcomeSentence: true,
     supabaseUrlHost,
   });
 });
@@ -3393,6 +3394,15 @@ app.post('/api/chat', async (req, res) => {
   let preset = false;
   let forwarded = false;
 
+  // ترحيبة مالك: تُقال/تظهر مرة واحدة في بداية المحادثة، بعد أول
+  // كتابة أو كلام من الزائر فقط، لا فور فتح الشاشة. تُرسل كأول جزء
+  // متدفق فتُقرأ صوتاً أولاً بينما يُجهَّز الرد، وتُسبق بها الإجابة
+  // النهائية المحفوظة. وجود رد سابق في السياق يعني أنها قيلت أصلاً.
+  const WELCOME_SENTENCE = 'أهلاً وسهلاً بك، سيدي مالك الخياط يرحّب بك.';
+  const isFirstReply = !Array.isArray(history)
+    || !history.some((m) => m && m.role === 'assistant' && m.content);
+  if (isFirstReply) sendChunk(WELCOME_SENTENCE + '\n\n');
+
   // === BEGIN secret-table-ruling call (يُحذف مع الكتلة الرئيسية) ===
   // حكم خاص بمالك وحده بعد كلمة سره في المحادثة نفسها؛ يسبق بقية
   // المسارات حتى لا يقنعه النموذج أو أي رد آخر بعكس الحكم.
@@ -3494,6 +3504,7 @@ app.post('/api/chat', async (req, res) => {
   // saved:false, and that request never blocks the reply the visitor sees.
   // The conversation id is generated here (no network call) so the reply
   // still carries it and the next message keeps the same conversation.
+  if (isFirstReply && reply) reply = WELCOME_SENTENCE + '\n\n' + reply;
   const conversationId = streamConversationId;
   const saved = { saved: false, reason: 'saving_via_visits' };
   const finalPayload = { ok: true, reply, preset, conversationId, saved: saved.saved, savedReason: saved.saved ? null : saved.reason, forwarded, dialect: dialectInfo.dialect, dialectExplicit: dialectInfo.explicit, dialectPending: dialectInfo.pendingDialect, dialectAskStage: dialectInfo.dialectAskStage, dialectAsked: dialectInfo.dialectAsked, sessionVoiceToken: sessionVoiceToken || undefined };

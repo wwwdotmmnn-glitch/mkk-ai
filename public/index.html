@@ -560,8 +560,9 @@
     updateVoiceReady();
   }).catch(function () { statusEl.textContent = T('statusChat'); });
 
-  addMessage('assistant', pub.welcomeMessage);
-  var welcomeBubble = messagesEl.lastChild;
+  // لا ترحيب فور فتح الشاشة: الترحيبة تأتي من الخادم مع أول رد،
+  // بعد أول كتابة أو كلام من الزائر، مرة واحدة في بداية المحادثة.
+  var welcomeBubble = null;
 
   fetch('/api/public-settings').then(function (r) { return r.json(); }).then(function (d) {
     if (!d || !d.ok) return;
@@ -633,7 +634,9 @@
       }).then(function (r) { return r.json(); }).then(function (d) {
         drawing.remove();
         if (d && d.ok && d.image) {
-          addMessage('assistant', T('drawn'));
+          var drawnText = (history.some(function (m) { return m.role === 'assistant' && m.content; })
+            ? '' : 'أهلاً وسهلاً بك، سيدي مالك الخياط يرحّب بك.\n\n') + T('drawn');
+          addMessage('assistant', drawnText);
           var gen = document.createElement('img');
           gen.className = 'sent-image';
           gen.src = d.image;
@@ -647,7 +650,7 @@
           dl.style.marginTop = '6px';
           messagesEl.lastChild.appendChild(dl);
           messagesEl.scrollTop = messagesEl.scrollHeight;
-          history.push({ role: 'assistant', content: T('drawn') });
+          history.push({ role: 'assistant', content: drawnText });
           saveVisit([{ role: 'user', content: message }, { role: 'assistant', content: '🎨 صورة مولّدة: ' + drawMatch[1] }]);
         } else {
           addMessage('assistant', (d && d.message) ? d.message
