@@ -854,6 +854,78 @@
   }
   var recognition = null, muted = false, callSeconds = 0, timerId = null, speaking = false, processingVoice = false, listening = false, callActive = false, currentAudio = null;
 
+  // مشغّل صوت واحد دائم لكل جمل الرد والترحيبة وعبارة الانتظار.
+  // الآيفون يرفض بصمت تشغيل عنصر صوت جديد بعد انتظار طويل، فيُفتح
+  // هذا المشغّل نفسه داخل لمسة بدء الدردشة بمقطع صامت لا يُسمع،
+  // ويبقى مفتوحاً طوال الجلسة مع تبديل مصدره فقط لكل جملة.
+  var sharedAudio = new Audio();
+  sharedAudio.preload = 'auto';
+  try { sharedAudio.setAttribute('playsinline', ''); } catch (e) {}
+  var SILENT_AUDIO = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=';
+  var hearBtn = null, hearRetry = null;
+  function showHearButton(retry) {
+    hearRetry = retry;
+    if (!hearBtn) {
+      hearBtn = document.createElement('button');
+      hearBtn.type = 'button';
+      hearBtn.textContent = 'اضغط لسماع الرد';
+      hearBtn.style.cssText = 'position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:9999;padding:14px 26px;border-radius:999px;border:0;background:#d4af37;color:#111;font-size:17px;font-weight:700;box-shadow:0 6px 24px rgba(0,0,0,.45);cursor:pointer';
+      hearBtn.addEventListener('click', function () {
+        var r = hearRetry; hearRetry = null;
+        if (hearBtn) hearBtn.style.display = 'none';
+        unlockAudio();
+        if (r) r();
+      });
+      document.body.appendChild(hearBtn);
+    }
+    hearBtn.style.display = 'block';
+  }
+  function hideHearButton() { hearRetry = null; if (hearBtn) hearBtn.style.display = 'none'; }
+  function unlockAudio() {
+    try {
+      if (sharedAudio.paused && !currentAudio) {
+        sharedAudio.muted = true;
+        sharedAudio.src = SILENT_AUDIO;
+        var pr = sharedAudio.play();
+        if (pr && pr.then) pr.then(function () {
+          try { sharedAudio.pause(); sharedAudio.removeAttribute('src'); sharedAudio.load(); } catch (e) {}
+          sharedAudio.muted = false;
+        }).catch(function () { sharedAudio.muted = false; });
+        else sharedAudio.muted = false;
+      }
+    } catch (e) { try { sharedAudio.muted = false; } catch (e2) {} }
+    try {
+      if ('speechSynthesis' in window) {
+        var u = new SpeechSynthesisUtterance(' ');
+        u.volume = 0;
+        window.speechSynthesis.speak(u);
+      }
+    } catch (e) {}
+  }
+  // تشغيل على المشغّل الدائم نفسه. عند رفض الآيفون (NotAllowedError)
+  // يظهر زر «اضغط لسماع الرد» فتكون اللمسة هي الإذن ويُعاد التشغيل،
+  // بدل الصمت. أخطاء أخرى تذهب لمعالج الخطأ كما كانت.
+  function playShared(url, opts) {
+    opts = opts || {};
+    var audio = sharedAudio;
+    currentAudio = audio;
+    audio.muted = false;
+    audio.src = url;
+    audio.playbackRate = opts.rate || 1;
+    try { audio.preservesPitch = true; } catch (e) {}
+    audio.onplay = opts.onplay || null;
+    audio.onended = opts.onended || null;
+    audio.onerror = opts.onerror || null;
+    var pr;
+    try { pr = audio.play(); } catch (e) { pr = Promise.reject(e); }
+    if (pr && pr.catch) pr.catch(function (err) {
+      if (err && err.name === 'NotAllowedError' && opts.hearButton !== false) {
+        showHearButton(function () { playShared(url, opts); });
+      } else if (opts.onplayerror) opts.onplayerror(err);
+    });
+    return audio;
+  }
+
   // إبقاء الشاشة مضيئة ما دامت الدردشة الصوتية جارية، حتى لا تطفئ
   // أثناء كلام طويل. المتصفح يحرّر القفل وحده عند إخفاء الصفحة،
   // فيُعاد طلبه عند عودتها للواجهة (انظر visibilitychange في الأسفل)،
@@ -1079,18 +1151,18 @@
     var cacheKey = (sessionVoiceToken ? 'wife|' : 'main|') + 'calm|' + phrase;
     function startAudio(url) {
       if (seq !== fillerSeq || gate.settled || !callActive || ownerPlaying) { settleFiller(gate); return; }
-      var audio = new Audio(url);
+      gate.stop = function () { try { sharedAudio.pause(); } catch (e) {} };
+      gate.started = true;
+      // أبطأ وبهدوء، مع بقاء نبرة الصوت كما هي دون حدّة أو غلظة.
+      var audio = playShared(url, {
+        rate: FILLER_PLAYBACK_RATE, hearButton: false,
+        onplay: function () { gate.started = true; },
+        onended: function () { settleFiller(gate); },
+        onerror: function () { settleFiller(gate); },
+        onplayerror: function () { settleFiller(gate); }
+      });
       gate.audio = audio;
       fillerAudio = audio;
-      // أبطأ وبهدوء، مع بقاء نبرة الصوت كما هي دون حدّة أو غلظة.
-      audio.playbackRate = FILLER_PLAYBACK_RATE;
-      try { audio.preservesPitch = true; } catch (e) {}
-      gate.stop = function () { try { audio.pause(); } catch (e) {} };
-      gate.started = true;
-      audio.onplay = function () { gate.started = true; };
-      audio.onended = function () { settleFiller(gate); };
-      audio.onerror = function () { settleFiller(gate); };
-      audio.play().then(function () { gate.started = true; }).catch(function () { settleFiller(gate); });
     }
     if (fillerCache[cacheKey]) { startAudio(fillerCache[cacheKey]); return; }
     // calm: الخادم يولّد العبارة نفسها أبطأ وأهدأ من الرد العادي.
@@ -1154,7 +1226,10 @@
           : (detectedLang === 'ar-SA' && DIALECT_LOCALES[currentDialect]) ? DIALECT_LOCALES[currentDialect]
           : (detectedLang || voiceLanguage);
         u.onend = sentenceDone;
-        u.onerror = sentenceDone;
+        u.onerror = function (e) {
+          if (e && (e.error === 'not-allowed' || e.error === 'audio-busy')) showHearButton(deviceSpeak);
+          else sentenceDone();
+        };
         try { window.speechSynthesis.speak(u); } catch (e) { sentenceDone(); }
       }
       function startSentence() {
@@ -1164,11 +1239,11 @@
           .then(function (r) { if (!r.ok) throw new Error('voice ' + r.status); var renewed = r.headers.get('X-Session-Voice-Token'); if (renewed) { sessionVoiceToken = renewed; try { sessionStorage.setItem('mkk_session_voice_token', renewed); } catch (e) {} } return r.blob(); })
           .then(function (blob) {
             if (!alive()) { sentenceDone(); return; }
-            var audio = new Audio(URL.createObjectURL(blob));
-            currentAudio = audio;
-            audio.onended = sentenceDone;
-            audio.onerror = function () { currentAudio = null; deviceSpeak(); };
-            audio.play().catch(function () { currentAudio = null; deviceSpeak(); });
+            playShared(URL.createObjectURL(blob), {
+              onended: sentenceDone,
+              onerror: function () { currentAudio = null; deviceSpeak(); },
+              onplayerror: function () { currentAudio = null; deviceSpeak(); }
+            });
           })
           .catch(function () { if (alive()) deviceSpeak(); else sentenceDone(); });
       }
@@ -1271,12 +1346,12 @@
           // ثم يبدأ الرد بعدها مباشرة دون قطعها في منتصفها أبداً.
           afterFiller(function () {
             if (!callActive || ownerPlaying || mySpeakSeq !== speakSeq) { if (!ownerPlaying && mySpeakSeq === speakSeq) speaking = false; return; }
-            var audio = new Audio(URL.createObjectURL(blob));
-            currentAudio = audio;
             speaking = true;
-            audio.onended = function () { currentAudio = null; speaking = false; if (callActive) startListening(); };
-            audio.onerror = function () { currentAudio = null; speaking = false; fallbackSpeak(text); };
-            audio.play().catch(function () { currentAudio = null; speaking = false; fallbackSpeak(text); });
+            playShared(URL.createObjectURL(blob), {
+              onended: function () { currentAudio = null; speaking = false; if (callActive) startListening(); },
+              onerror: function () { currentAudio = null; speaking = false; fallbackSpeak(text); },
+              onplayerror: function () { currentAudio = null; speaking = false; fallbackSpeak(text); }
+            });
           });
         })
         .catch(function () {
@@ -1302,7 +1377,10 @@
         : (detectedLang || voiceLanguage);
       speaking = true;
       u.onend = function () { speaking = false; if (callActive) startListening(); };
-      u.onerror = function () { speaking = false; if (callActive) startListening(); };
+      u.onerror = function (e) {
+        if (e && (e.error === 'not-allowed' || e.error === 'audio-busy')) { speaking = true; showHearButton(function () { fallbackSpeak(text); }); }
+        else { speaking = false; if (callActive) startListening(); }
+      };
       window.speechSynthesis.speak(u);
     });
   }
@@ -1316,6 +1394,7 @@
   }
 
   document.getElementById('startCallBtn').addEventListener('click', function () {
+    unlockAudio(); // فتح الصوت داخل لمسة البدء نفسها كما يطلب الآيفون
     consentOverlay.classList.remove('open');
     var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) {
@@ -1459,6 +1538,7 @@
   document.getElementById('orbBtn').addEventListener('click', function () {
     if (!callActive) return;
     speakSeq++;
+    hideHearButton();
     stopFiller();
     if (currentAudio) { try { currentAudio.pause(); } catch (e) {} currentAudio = null; }
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
@@ -1479,6 +1559,7 @@
     // يكن محفوظاً لإيقافه، وكان طلب الصوت الجاري يكمل تشغيله بعد الإنهاء.
     callActive = false;
     releaseWakeLock();
+    hideHearButton();
     speakSeq++;
     stopFiller();
     if (currentAudio) { try { currentAudio.pause(); } catch (e) {} currentAudio = null; }
