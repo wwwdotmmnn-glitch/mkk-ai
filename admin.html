@@ -565,6 +565,9 @@
       { key: 'identityAnswerAr', label: 'جواب «من أنت؟» بالعربية', type: 'text' },
       { key: 'identityAnswerNl', label: 'جواب «Wie ben je?» بالهولندية', type: 'text', dir: 'ltr' }
     ]},
+    { title: '👑 ترحيب خاص بكلمة سر', hint: 'أشخاص يرحب بهم المساعد ترحيباً حاراً بأسمائهم إذا قالوا كلمة مرورهم', fields: [
+      { key: 'specialGreetings', label: '👑 أشخاص الترحيب الخاص (قائمة سرية لك فقط): لكل شخص اسم وكلمة مرور. إذا كتب الشخص كلمة مروره أو قالها صوتياً رحّب به المساعد ترحيباً حاراً باسمه: «أهلاً وسهلاً بسيدي فلان، نوّرت mkk Ai! أنا تحت خدمتك، اطلب ما شئت، فالأبواب كلها مفتوحة لك. كيف حالك؟» تستطيع إضافة أشخاص وتعديل الاسم أو كلمة المرور وحذف أي شخص في أي وقت، ثم احفظ بزر «حفظ الإعدادات». لا يرى الزوار هذه القائمة، وكلمة المرور للترحيب فقط، لا تفتح معلومات خاصة ولا صلاحيات.', type: 'greetings' }
+    ]},
     { title: '🌐 نصوص الموقع', hint: 'اسم المساعد والترحيب ونصوص الصفحة', fields: [
       { key: 'assistantName', label: 'اسم المساعد الظاهر في أعلى الصفحة', type: 'text' },
       { key: 'welcomeMessage', label: 'رسالة الترحيب', type: 'textarea' },
@@ -625,9 +628,9 @@
     var anyDirty = false;
     SETTING_GROUPS.forEach(function (group, gi) {
       var dirty = group.fields.some(function (f) {
-        return f.key === 'voices'
-          ? (JSON.stringify(current.voices) !== JSON.stringify(settingsSnapshot.voices) || current.activeVoiceId !== settingsSnapshot.activeVoiceId)
-          : String(current[f.key]) !== String(settingsSnapshot[f.key]);
+        if (f.key === 'voices') return JSON.stringify(current.voices) !== JSON.stringify(settingsSnapshot.voices) || current.activeVoiceId !== settingsSnapshot.activeVoiceId;
+        if (f.key === 'specialGreetings') return JSON.stringify(current.specialGreetings) !== JSON.stringify(settingsSnapshot.specialGreetings);
+        return String(current[f.key]) !== String(settingsSnapshot[f.key]);
       });
       if (dirty) anyDirty = true;
       var dot = $('acc-dot-' + gi);
@@ -668,7 +671,58 @@
     });
   }
 
+  var greetingsState = { list: [] };
+  // قراءة الاسم وكلمة المرور من حقول القائمة كما هي الآن، حتى يعمل
+  // التعديل المباشر في الحقل نفسه دون زر تعديل منفصل.
+  function syncGreetingsFromDom() {
+    var box = $('greetingsBox');
+    if (!box) return;
+    var names = box.querySelectorAll('[data-greet-name]');
+    if (!names.length && !box.querySelector('[data-greet-del]')) return;
+    var list = [];
+    Array.prototype.forEach.call(names, function (input) {
+      var i = input.getAttribute('data-greet-name');
+      var pass = box.querySelector('[data-greet-pass="' + i + '"]');
+      list.push({ name: input.value, password: pass ? pass.value : '' });
+    });
+    greetingsState.list = list;
+  }
+  function renderGreetingsBox() {
+    var box = $('greetingsBox');
+    if (!box) return;
+    var rows = greetingsState.list.map(function (g, i) {
+      return '<div class="preset-item">' +
+        '<label for="greetName' + i + '">اسم الشخص</label>' +
+        '<input type="text" id="greetName' + i + '" data-greet-name="' + i + '" autocomplete="off" value="' + esc(g.name) + '">' +
+        '<label for="greetPass' + i + '">كلمة مروره للترحيب الخاص</label>' +
+        '<input type="text" id="greetPass' + i + '" data-greet-pass="' + i + '" autocomplete="off" value="' + esc(g.password) + '">' +
+        '<button type="button" class="danger small" data-greet-del="' + i + '">حذف هذا الشخص</button></div>';
+    }).join('');
+    box.innerHTML = (rows || '<p class="muted">لا أشخاص في قائمة الترحيب الخاص بعد.</p>') +
+      '<label for="greetNewName">اسم شخص جديد</label>' +
+      '<input type="text" id="greetNewName" autocomplete="off" placeholder="مثال: فلان">' +
+      '<label for="greetNewPass">كلمة مروره للترحيب الخاص</label>' +
+      '<input type="text" id="greetNewPass" autocomplete="off" placeholder="عبارة يقولها فيرحب به المساعد باسمه">' +
+      '<button type="button" class="ghost small" id="greetAddBtn">➕ إضافة إلى القائمة</button>' +
+      '<p class="muted">الإضافة والتعديل والحذف تُحفظ بزر «حفظ الإعدادات» في الأسفل. كل شخص يحتاج كلمة مرور مختلفة عن غيره.</p>';
+    $('greetAddBtn').addEventListener('click', function () {
+      syncGreetingsFromDom();
+      var name = $('greetNewName').value.trim();
+      var password = $('greetNewPass').value.trim();
+      if (!name) { alert('اكتب اسم الشخص أولاً.'); return; }
+      if (password.length < 3) { alert('كلمة المرور قصيرة جداً (3 أحرف على الأقل).'); return; }
+      if (greetingsState.list.some(function (g) { return String(g.password).trim() === password; })) { alert('كلمة المرور هذه مستعملة لشخص آخر في القائمة. اختر كلمة مختلفة.'); return; }
+      greetingsState.list.push({ name: name, password: password });
+      renderGreetingsBox(); refreshDirtyState();
+    });
+  }
+
   function renderSettingsForm(settings) {
+    greetingsState = {
+      list: Array.isArray(settings.specialGreetings)
+        ? settings.specialGreetings.map(function (g) { return { name: g.name || '', password: g.password || '' }; })
+        : []
+    };
     voicesState = {
       list: Array.isArray(settings.voices) ? settings.voices.slice() : [],
       active: settings.activeVoiceId || ''
@@ -699,6 +753,8 @@
         var control;
         if (f.type === 'voices') {
           return '<label>' + esc(f.label) + '</label><div id="voicesBox"></div>';
+        } else if (f.type === 'greetings') {
+          return '<label>' + esc(f.label) + '</label><div id="greetingsBox"></div>';
         } else if (f.type === 'textarea') {
           control = '<textarea id="' + id + '"' + (f.dir ? ' dir="' + f.dir + '"' : '') + '>' + esc(v) + '</textarea>';
         } else if (f.type === 'select') {
@@ -733,6 +789,7 @@
     }).join('');
     $('settingsForm').innerHTML = html;
     renderVoicesBox();
+    renderGreetingsBox();
     settingsSnapshot = collectSettings();
     refreshDirtyState();
     // إعادة فتح الموضوع الذي كان مفتوحاً قبل إعادة التحميل (مثلاً بعد الاستعادة)
@@ -755,6 +812,10 @@
     });
     out.voices = voicesState.list;
     out.activeVoiceId = voicesState.active;
+    syncGreetingsFromDom();
+    out.specialGreetings = greetingsState.list.map(function (g) {
+      return { name: String(g.name || '').trim(), password: String(g.password || '').trim() };
+    });
     return out;
   }
 
@@ -813,6 +874,13 @@
         }).catch(function () {
           $('settingsStatus').textContent = 'تعذّر حفظ أسلوب الردود. تحقق من الاتصال وجرّب مجدداً.';
         });
+      return;
+    }
+    var greetDel = t.getAttribute('data-greet-del');
+    if (greetDel !== null) {
+      syncGreetingsFromDom();
+      greetingsState.list.splice(Number(greetDel), 1);
+      renderGreetingsBox(); refreshDirtyState();
       return;
     }
     var act = t.getAttribute('data-voice-activate');
