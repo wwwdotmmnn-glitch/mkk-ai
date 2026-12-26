@@ -1239,7 +1239,8 @@ function defaultSettings() {
     openaiModel: 'gpt-4o-mini',
     temperature: 0.7,
     maxReplyTokens: 600,
-    historyMessages: 10,
+    historyMessages: 30,
+    context30Activated: false, // علامة ترحيل مرة واحدة: رفع سياق المحادثة إلى 30 رسالة بطلب مالك دون منع اختياره لاحقاً
     fallbackAr: 'عذراً، لم أستطع الإجابة عن سؤالك الآن. حاول مرة أخرى بعد لحظات، وسأجيبك.',
     fallbackNl: 'Sorry, ik kon je vraag nu even niet beantwoorden. Probeer het over een paar momenten opnieuw, dan help ik je graag.',
     // الدردشة الصوتية
@@ -1301,6 +1302,22 @@ async function refreshSettings() {
       merged.naturalDialectActivated = true;
       try {
         for (const [key, value] of [['defaultDialect', 'natural'], ['naturalDialectActivated', true]]) {
+          await pool.query(
+            `INSERT INTO public.app_settings (key, value, updated_at) VALUES ($1, $2, now())
+             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+            [key, JSON.stringify(value)]
+          );
+        }
+      } catch (e) { /* تبقى مفعلة في ذاكرة هذه النسخة، وتُحاول الحفظ لاحقاً */ }
+    }
+    // رفع سياق المحادثة إلى 30 رسالة مرة واحدة بطلب مالك (2026-12-26):
+    // المحادثة كانت تنقطع بعد آخر 10 رسائل. بعد الترحيل يبقى اختيار
+    // مالك الحر من لوحته كما هو ولا يُفرض عليه مجدداً.
+    if (merged.context30Activated !== true) {
+      merged.historyMessages = 30;
+      merged.context30Activated = true;
+      try {
+        for (const [key, value] of [['historyMessages', 30], ['context30Activated', true]]) {
           await pool.query(
             `INSERT INTO public.app_settings (key, value, updated_at) VALUES ($1, $2, now())
              ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
@@ -1479,6 +1496,7 @@ function sanitizeSettings(input) {
   if ((err = num('temperature', 0, 2, 'حرارة الردود (الإبداع)'))) return { error: err };
   if ((err = num('maxReplyTokens', 50, 4000, 'أقصى طول لرد الذكاء الاصطناعي', true))) return { error: err };
   if ((err = num('historyMessages', 1, 30, 'عدد رسائل السياق', true))) return { error: err };
+  if ((err = bool('context30Activated', 'رفع سياق المحادثة'))) return { error: err };
   if ((err = str('fallbackAr', 500, 'رد الاعتذار بالعربية'))) return { error: err };
   if ((err = str('fallbackNl', 500, 'رد الاعتذار بالهولندية'))) return { error: err };
   if ((err = str('speechLanguage', 10, 'لغة التعرف على الصوت'))) return { error: err };
@@ -1760,6 +1778,7 @@ function systemInstruction(settings, openaiStyle) {
   return intro
     + 'أجب دائماً بنفس لغة المستخدم: إن كتب بالعربية فبالعربية، وإن كتب بالهولندية فبالهولندية بطلاقة، دون خلط لغتين في رد واحد. '
     + 'ردودك مختصرة دائماً بأمر سيدك مالك الخياط: أعطِ الفكرة أو الجواب مباشرة في جملة إلى ثلاث جمل قصيرة عادة، دون مقدمة ودون تكرار ودون شرح كثير ودون قوائم إلا إذا كانت لازمة فعلاً. لا توسّع الشرح إلا عند الحاجة الحقيقية: إذا طلب المستخدم التفصيل أو «اشرح» أو «كيف» بخطوات، أو كان الموضوع معقداً أو طبياً أو يتعلق بالسلامة أو يحتاج خطوات ضرورية، وحينها اشرح بقدر الحاجة فقط دون إطالة زائدة. هذا الاختصار بالعربية والهولندية معاً، ولا يلغي أي قاعدة أخرى. '
+    + 'اربط تسلسل المحادثة كلها: تذكّر ما قاله المستخدم في أول المحادثة ووسطها واربطه بآخرها، وحلّ الإشارات مثل «هو» و«هي» و«ذلك» و«هذا» و«كما قلت لك» و«الذي ذكرته» من سياق المحادثة نفسه دون أن تطلب منه إعادة كلامه، ولا تعامل كل رسالة كأنها بداية جديدة. هذا الربط لا يلغي الاختصار ولا قاعدة الجواب حسب السؤال ولا استئذان مالك في معلومات الأشخاص. '
     + 'لا تبدأ ردك بالتعريف بنفسك أو بمالك إلا إذا كان السؤال عن ذلك. '
     + 'إذا سألك المستخدم من أنت، قل بالعربية: ' + settings.identityAnswerAr
     + ' وبالهولندية: ' + settings.identityAnswerNl + ' '
@@ -2026,6 +2045,16 @@ function replyTokenLimit(settings, text, attachment) {
   return Math.min(full, 140);
 }
 
+// الصفحات القديمة المحفوظة عند الزوار قد ترسل الرسالة الحالية داخل
+// السياق أيضاً، فتصل النموذج مرتين وتأكل مكاناً من نافذة السياق.
+// نسقط نسختها من آخر السياق إن طابقت الرسالة الحالية تماماً.
+function pastHistory(history, text, limit) {
+  const list = Array.isArray(history) ? history.slice() : [];
+  const last = list[list.length - 1];
+  if (last && last.role !== 'assistant' && String(last.content || '').trim() === String(text || '').trim()) list.pop();
+  return list.slice(-(Number(limit) || 30));
+}
+
 async function geminiReply(history, text, settings, image, onChunk) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) return null;
@@ -2042,7 +2071,7 @@ async function geminiReply(history, text, settings, image, onChunk) {
     userParts.push({ inline_data: { mime_type: attachment.mimeType, data: attachment.data } });
   }
   const contents = [
-    ...(Array.isArray(history) ? history.slice(-settings.historyMessages) : []).map((m) => ({
+    ...pastHistory(history, text, settings.historyMessages).map((m) => ({
       role: m.role === 'assistant' ? 'model' : 'user',
       parts: [{ text: String(m.content || '').slice(0, 2000) }],
     })),
@@ -3093,7 +3122,7 @@ async function generativeReply(history, text, settings, attachment, onChunk) {
         model: settings.openaiModel,
         messages: [
           { role: 'system', content: systemInstruction(settings, true) },
-          ...(Array.isArray(history) ? history.slice(-settings.historyMessages) : []).map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '').slice(0, 2000) })),
+          ...pastHistory(history, text, settings.historyMessages).map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '').slice(0, 2000) })),
           { role: 'user', content: openaiUser },
         ],
         temperature: settings.temperature,

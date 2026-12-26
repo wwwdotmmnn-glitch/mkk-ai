@@ -220,6 +220,12 @@
     } catch (err) {}
   });
   var history = [];
+  // السياق المرسل هو ما قبل الرسالة الحالية فقط: الرسالة الحالية تُضاف
+  // إلى history قبل الإرسال، فلو أرسلنا آخر الرسائل كما هي وصلت الخادم
+  // مرتين وأكلت مكاناً من نافذة السياق. هنا نرسل آخر 30 رسالة سابقة.
+  function pastHistory() {
+    return history.slice(0, -1).slice(-(pub.historyMessages || 30));
+  }
   // لهجة المحادثة الثابتة: طلب الزائر الصريح يطبق فوراً ويستمر حتى
   // يطلب تغييره. والاكتشاف التلقائي لا ينتقل صامتاً: بعد أول رد
   // بالعربية الطبيعية والتأكد من لهجة الزائر نسأله بلطف مرة واحدة (إذن، أصل،
@@ -362,7 +368,7 @@
     longReplyThreshold: 800,
     funnyLineAr: 'العفو منك يا أخي، هذا كلام كثير، تعبت من الكلام! شرحت لك هذا الشيء، والباقي اقرأه أنت شوي، لأنك بتتعبني.',
     funnyLineNl: 'Sorry hoor, dit is wel heel veel tekst, ik ben moe van het praten! Ik heb je dit uitgelegd, lees de rest zelf even, want je maakt me moe.',
-    historyMessages: 10,
+    historyMessages: 30,
     fillerEnabled: true,
     dialectsEnabled: true,
     fileAnalysisEnabled: true,
@@ -670,7 +676,7 @@
     messagesEl.appendChild(thinking);
     messagesEl.scrollTop = messagesEl.scrollHeight;
     var streamBubble = null, streamSpan = null, streamedReply = '';
-    streamChat({ message: message, history: history.slice(-pub.historyMessages), conversationId: conversationId, visitorName: visitorName, lang: voiceLanguage, ...dialectStateFields(), file: attachmentToSend ? { name: attachmentToSend.name, mimeType: attachmentToSend.mimeType, data: attachmentToSend.data } : undefined },
+    streamChat({ message: message, history: pastHistory(), conversationId: conversationId, visitorName: visitorName, lang: voiceLanguage, ...dialectStateFields(), file: attachmentToSend ? { name: attachmentToSend.name, mimeType: attachmentToSend.mimeType, data: attachmentToSend.data } : undefined },
       function (chunk, full) {
         // أول جزء مكتمل يظهر فوراً مكان «يفكر…»، والباقي يُضاف إليه.
         streamedReply = full;
@@ -1112,6 +1118,26 @@
       : 8000;
     safety = setTimeout(once, Math.min(12000, Math.max(3000, remain)));
   }
+  function fillerCacheKey(phrase) {
+    return (sessionVoiceToken ? 'wife|' : 'main|') + 'calm|' + phrase;
+  }
+  // تجهيز صوت عبارة انتظار واحدة محايدة مسبقاً عند بدء الدردشة
+  // الصوتية، فإذا تأخر أول جزء عن 900ms سُمعت فوراً وملأت الفراغ،
+  // وتُعاد من الذاكرة طوال الجلسة دون طلب صوت جديد كل مرة. عبارة
+  // قصيرة واحدة فقط لكل جلسة، بصوت مالك المستنسخ الهادئ كما كانت.
+  var fillerPrefetched = false;
+  function prefetchFiller() {
+    if (fillerPrefetched || !voiceReady || pub.fillerEnabled === false) return;
+    fillerPrefetched = true;
+    var phrase = voiceLanguage === 'nl-NL'
+      ? FILLERS.nl.general.short[0]
+      : ((DIALECT_FILLERS[currentDialect] || DIALECT_FILLERS.natural).short[0]);
+    if (!phrase || fillerCache[fillerCacheKey(phrase)]) return;
+    fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: phrase, calm: true, voiceToken: sessionVoiceToken || undefined }) })
+      .then(function (r) { if (!r.ok) throw new Error('filler'); return r.blob(); })
+      .then(function (blob) { fillerCache[fillerCacheKey(phrase)] = URL.createObjectURL(blob); })
+      .catch(function () { fillerPrefetched = false; });
+  }
   function playFiller(said, tier) {
     if (!callActive || pub.fillerEnabled === false || ownerPlaying) return;
     var lang = /[\u0600-\u06FF]/.test(said) ? 'ar' : 'nl';
@@ -1122,7 +1148,10 @@
       : FILLERS[lang][classifyFiller(said)][tier === 'long' ? 'long' : 'short'];
     var choices = list.filter(function (x) { return lastFillers.indexOf(x) === -1; });
     if (!choices.length) choices = list;
-    var phrase = choices[Math.floor(Math.random() * choices.length)] || list[0];
+    // عبارة جُهّز صوتها مسبقاً عند بدء الدردشة تُفضَّل، فتُسمع فوراً
+    // عند 900ms بدل انتظار توليد صوتها نحو 3.6 ثانية كما كان.
+    var cachedChoices = voiceReady ? choices.filter(function (x) { return fillerCache[fillerCacheKey(x)]; }) : [];
+    var phrase = cachedChoices[0] || choices[Math.floor(Math.random() * choices.length)] || list[0];
     lastFillers.push(phrase);
     if (lastFillers.length > 2) lastFillers.shift();
     var seq = ++fillerSeq;
@@ -1148,7 +1177,7 @@
     if (!voiceReady) { startDevice(); return; }
     // ذاكرة عبارات: العبارة نفسها لا تُطلب من الخادم مرتين في الجلسة،
     // فتُسمع فوراً ولا تستهلك رصيداً ولا حد طلبات الصوت كل مرة.
-    var cacheKey = (sessionVoiceToken ? 'wife|' : 'main|') + 'calm|' + phrase;
+    var cacheKey = fillerCacheKey(phrase);
     function startAudio(url) {
       if (seq !== fillerSeq || gate.settled || !callActive || ownerPlaying) { settleFiller(gate); return; }
       gate.stop = function () { try { sharedAudio.pause(); } catch (e) {} };
@@ -1234,31 +1263,40 @@
       }
       function startSentence() {
         if (!alive()) { sentenceDone(); return; }
-        if (!voiceReady) { deviceSpeak(); return; }
-        fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: text, voiceToken: sessionVoiceToken || undefined }) })
-          .then(function (r) { if (!r.ok) throw new Error('voice ' + r.status); var renewed = r.headers.get('X-Session-Voice-Token'); if (renewed) { sessionVoiceToken = renewed; try { sessionStorage.setItem('mkk_session_voice_token', renewed); } catch (e) {} } return r.blob(); })
-          .then(function (blob) {
-            if (!alive()) { sentenceDone(); return; }
-            playShared(URL.createObjectURL(blob), {
-              onended: sentenceDone,
-              onerror: function () { currentAudio = null; deviceSpeak(); },
-              onplayerror: function () { currentAudio = null; deviceSpeak(); }
-            });
-          })
-          .catch(function () { if (alive()) deviceSpeak(); else sentenceDone(); });
+        if (!voiceReady) {
+          // صوت الجهاز ينتظر انتهاء عبارة الانتظار إن بدأت، فلا تُقطع.
+          if (!firstStarted) { firstStarted = true; afterFiller(deviceSpeak); }
+          else deviceSpeak();
+          return;
+        }
+        // طلب صوت العبارة يبدأ فوراً بالتوازي مع عبارة الانتظار، لا
+        // بعد انتهائها، فلا تتتابع الانتظارات. التشغيل وحده ينتظر
+        // انتهاء عبارة الانتظار إن كانت تُنطق، فلا تُقطع في منتصفها.
+        var voicePromise = fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: text, voiceToken: sessionVoiceToken || undefined }) })
+          .then(function (r) { if (!r.ok) throw new Error('voice ' + r.status); var renewed = r.headers.get('X-Session-Voice-Token'); if (renewed) { sessionVoiceToken = renewed; try { sessionStorage.setItem('mkk_session_voice_token', renewed); } catch (e) {} } return r.blob(); });
+        function playBlob(blob) {
+          if (!alive()) { sentenceDone(); return; }
+          playShared(URL.createObjectURL(blob), {
+            onended: sentenceDone,
+            onerror: function () { currentAudio = null; deviceSpeak(); },
+            onplayerror: function () { currentAudio = null; deviceSpeak(); }
+          });
+        }
+        voicePromise.then(function (blob) {
+          if (!firstStarted) { firstStarted = true; afterFiller(function () { playBlob(blob); }); }
+          else playBlob(blob);
+        }).catch(function () {
+          if (!alive()) { sentenceDone(); return; }
+          if (!firstStarted) { firstStarted = true; afterFiller(deviceSpeak); }
+          else deviceSpeak();
+        });
       }
-      if (!firstStarted) {
-        firstStarted = true;
-        // عبارة الانتظار الواحدة إن بدأت تُكمل أولاً ولا تُقطع،
-        // وإن لم تبدأ بعد تُلغى ويبدأ الرد فوراً.
-        afterFiller(startSentence);
-      } else {
-        startSentence();
-      }
+      startSentence();
     }
     function enqueue(sentence) {
       sentence = String(sentence || '').trim();
       if (!sentence) return;
+      firstPhraseQueued = true;
       if (spokenChars < 500) {
         spokenChars += sentence.length;
         queue.push(sentence);
@@ -1267,8 +1305,30 @@
         held.push(sentence);
       }
     }
+    var firstPhraseQueued = false;
     function extract(final) {
       for (;;) {
+        // أول عبارة تُنطق مبكراً: عند فاصلة بعد نحو 40 حرفاً أو عند
+        // نحو 60 حرفاً، بدل انتظار جملة كاملة قد لا تكتمل إلا مع
+        // نهاية الرد القصير كله. بقية الرد يبقى جملة جملة كما كان،
+        // فلا يتقطع الكلام ولا تتكاثر طلبات الصوت.
+        if (!final && !firstPhraseQueued && buffer.length >= 40) {
+          var commaCut = -1;
+          for (var ci = 30; ci < Math.min(buffer.length, 75); ci++) {
+            if (buffer[ci] === '،' || buffer[ci] === ',') { commaCut = ci + 1; break; }
+          }
+          var earlyCut = commaCut;
+          if (earlyCut < 0 && buffer.length >= 60) {
+            var sp = buffer.lastIndexOf(' ', 60);
+            if (sp >= 35) earlyCut = sp;
+          }
+          if (earlyCut > 0) {
+            firstPhraseQueued = true;
+            enqueue(buffer.slice(0, earlyCut));
+            buffer = buffer.slice(earlyCut).replace(/^\s+/, '');
+            continue;
+          }
+        }
         var m = buffer.match(/^([\s\S]*?[.!؟?\u061F\n])(\s+|$)/);
         if (m && (final || m[2] || buffer.length > m[1].length)) {
           // لا نقطع عند نقطة في آخر ما وصل إلا عند النهاية، فقد تكون
@@ -1395,6 +1455,7 @@
 
   document.getElementById('startCallBtn').addEventListener('click', function () {
     unlockAudio(); // فتح الصوت داخل لمسة البدء نفسها كما يطلب الآيفون
+    prefetchFiller(); // تجهيز صوت عبارة الانتظار مسبقاً فتُسمع فوراً عند الحاجة
     consentOverlay.classList.remove('open');
     var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) {
@@ -1427,7 +1488,7 @@
         setCallStatus('preparing');
         scheduleFiller(said); // جملة انتظار واحدة فقط إن تأخر أول جزء عن 900ms
         var streamSpeaker = null, voiceBubble = null, voiceSpan = null, streamedVoiceReply = '';
-        streamChat({ message: said, history: history.slice(-pub.historyMessages), conversationId: conversationId, visitorName: visitorName, lang: voiceLanguage, ...dialectStateFields() },
+        streamChat({ message: said, history: pastHistory(), conversationId: conversationId, visitorName: visitorName, lang: voiceLanguage, ...dialectStateFields() },
           function (chunk, full) {
             // وصل أول جزء: لا عبارة انتظار إن لم تكن بدأت، ولا ثانية أبداً.
             cancelScheduledFiller();
