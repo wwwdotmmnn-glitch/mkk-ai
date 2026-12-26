@@ -7570,9 +7570,15 @@ app.post('/api/voice', async (req, res) => {
   }
   const ip = req.ip || req.socket.remoteAddress || 'unknown';
   const now = Date.now();
-  const hits = (voiceHits.get(ip) || []).filter((t) => now - t < 60_000);
-  if (hits.length >= settings.voiceRatePerMinute) return res.status(429).json({ ok: false, error: 'طلبات صوتية كثيرة جداً. انتظر دقيقة ثم جرّب مجدداً.' });
-  hits.push(now);
+  // الحد بالحروف لا بعدد العبارات: تقطيع الرد إلى عبارات قصيرة لبدء
+  // الكلام مبكراً كان يصطدم بحد 10 طلبات/دقيقة فيسقط نصف الرد لصوت
+  // الجهاز. ميزانية الحروف تحمي الرصيد نفسه (الكلفة بالحرف) وتسمح
+  // بعبارات كثيرة قصيرة داخل محادثة طبيعية.
+  const charBudget = Math.max(500, settings.voiceRatePerMinute * 250);
+  const hits = (voiceHits.get(ip) || []).filter((h) => now - h.t < 60_000);
+  const usedChars = hits.reduce((a, h) => a + h.chars, 0);
+  if (usedChars + text.length > charBudget) return res.status(429).json({ ok: false, error: 'طلبات صوتية كثيرة جداً. انتظر دقيقة ثم جرّب مجدداً.' });
+  hits.push({ t: now, chars: text.length });
   voiceHits.set(ip, hits);
   const errors = [];
   for (const [name, fn, scope] of order) {

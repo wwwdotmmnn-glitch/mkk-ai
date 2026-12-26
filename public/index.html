@@ -1125,6 +1125,27 @@
   // الصوتية، فإذا تأخر أول جزء عن 900ms سُمعت فوراً وملأت الفراغ،
   // وتُعاد من الذاكرة طوال الجلسة دون طلب صوت جديد كل مرة. عبارة
   // قصيرة واحدة فقط لكل جلسة، بصوت مالك المستنسخ الهادئ كما كانت.
+  // طلب صوت مستنسخ واحد مع إعادة محاولة قصيرة عند الفشل المؤقت أو
+  // حد الطلبات، حتى لا يسقط نصف الرد إلى صوت الجهاز فيختلط الصوتان.
+  function fetchVoiceBlob(text, calm) {
+    var attempt = 0;
+    function once() {
+      attempt++;
+      return fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: text, calm: calm || undefined, voiceToken: sessionVoiceToken || undefined }) })
+        .then(function (r) {
+          if (!r.ok) { var e = new Error('voice ' + r.status); e.status = r.status; throw e; }
+          var renewed = r.headers.get('X-Session-Voice-Token');
+          if (renewed) { sessionVoiceToken = renewed; try { sessionStorage.setItem('mkk_session_voice_token', renewed); } catch (e) {} }
+          return r.blob();
+        })
+        .catch(function (e) {
+          if (attempt >= 3) throw e;
+          var wait = (e && e.status === 429) ? 2500 * attempt : 700 * attempt;
+          return new Promise(function (res) { setTimeout(res, wait); }).then(once);
+        });
+    }
+    return once();
+  }
   var fillerPrefetched = false;
   function prefetchFiller() {
     if (fillerPrefetched || !voiceReady || pub.fillerEnabled === false) return;
@@ -1133,8 +1154,7 @@
       ? FILLERS.nl.general.short[0]
       : ((DIALECT_FILLERS[currentDialect] || DIALECT_FILLERS.natural).short[0]);
     if (!phrase || fillerCache[fillerCacheKey(phrase)]) return;
-    fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: phrase, calm: true, voiceToken: sessionVoiceToken || undefined }) })
-      .then(function (r) { if (!r.ok) throw new Error('filler'); return r.blob(); })
+    fetchVoiceBlob(phrase, true)
       .then(function (blob) { fillerCache[fillerCacheKey(phrase)] = URL.createObjectURL(blob); })
       .catch(function () { fillerPrefetched = false; });
   }
@@ -1195,22 +1215,15 @@
     }
     if (fillerCache[cacheKey]) { startAudio(fillerCache[cacheKey]); return; }
     // calm: الخادم يولّد العبارة نفسها أبطأ وأهدأ من الرد العادي.
-    fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: phrase, calm: true, voiceToken: sessionVoiceToken || undefined }) })
-      .then(function (r) {
-        if (!r.ok) throw new Error('filler');
-        var renewed = r.headers.get('X-Session-Voice-Token');
-        if (renewed) { sessionVoiceToken = renewed; try { sessionStorage.setItem('mkk_session_voice_token', renewed); } catch (e) {} }
-        return r.blob();
-      })
+    fetchVoiceBlob(phrase, true)
       .then(function (blob) {
         var url = URL.createObjectURL(blob);
         fillerCache[cacheKey] = url; // حتى لو أُلغيت هذه المرة، تنفع لاحقاً
         startAudio(url);
       }).catch(function () {
-        // فشل الصوت المستنسخ لهذه العبارة: صوت الجهاز الهادئ بدل الصمت،
-        // ما دامت العبارة ما زالت مطلوبة ولم يجهز الرد بعد.
-        if (seq === fillerSeq && !gate.settled && callActive && !ownerPlaying) startDevice();
-        else settleFiller(gate);
+        // فشل الصوت المستنسخ بعد إعادة المحاولة: لا عبارة انتظار بصوت
+        // الجهاز أبداً حتى لا يختلط الصوتان؛ صمت قصير ثم الرد بصوته.
+        settleFiller(gate);
       });
   }
 
@@ -1238,6 +1251,11 @@
       if (!alive()) { queue = []; held = []; if (mySeq === speakSeq && !ownerPlaying) speaking = false; return; }
       var text = queue.shift();
       if (!text) { maybeDone(); return; }
+      // دمج الجمل القصيرة المتتالية في طلب صوت واحد حتى لا تتكاثر
+      // الطلبات وتصطدم بالحد، مع بقاء أول عبارة مبكرة كما هي وحدها.
+      while (firstStarted && queue.length && text.length < 160 && text.length + queue[0].length <= 220) {
+        text += ' ' + queue.shift();
+      }
       playing = true;
       speaking = true;
       setCallStatus('speaking');
@@ -1272,23 +1290,24 @@
         // طلب صوت العبارة يبدأ فوراً بالتوازي مع عبارة الانتظار، لا
         // بعد انتهائها، فلا تتتابع الانتظارات. التشغيل وحده ينتظر
         // انتهاء عبارة الانتظار إن كانت تُنطق، فلا تُقطع في منتصفها.
-        var voicePromise = fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: text, voiceToken: sessionVoiceToken || undefined }) })
-          .then(function (r) { if (!r.ok) throw new Error('voice ' + r.status); var renewed = r.headers.get('X-Session-Voice-Token'); if (renewed) { sessionVoiceToken = renewed; try { sessionStorage.setItem('mkk_session_voice_token', renewed); } catch (e) {} } return r.blob(); });
+        var voicePromise = fetchVoiceBlob(text, false);
         function playBlob(blob) {
           if (!alive()) { sentenceDone(); return; }
           playShared(URL.createObjectURL(blob), {
             onended: sentenceDone,
-            onerror: function () { currentAudio = null; deviceSpeak(); },
-            onplayerror: function () { currentAudio = null; deviceSpeak(); }
+            onerror: function () { currentAudio = null; sentenceDone(); },
+            onplayerror: function () { currentAudio = null; showHearButton(function () { playBlob(blob); }); }
           });
         }
         voicePromise.then(function (blob) {
           if (!firstStarted) { firstStarted = true; afterFiller(function () { playBlob(blob); }); }
           else playBlob(blob);
         }).catch(function () {
-          if (!alive()) { sentenceDone(); return; }
-          if (!firstStarted) { firstStarted = true; afterFiller(deviceSpeak); }
-          else deviceSpeak();
+          // بعد إعادة المحاولات: لا سقوط لصوت الجهاز داخل الرد أبداً،
+          // حتى لا يكون نصف الكلام بصوت مالك ونصفه بصوت آخر. تُترك
+          // هذه العبارة ويكمل الرد بصوت مالك في العبارة التالية.
+          if (!firstStarted) firstStarted = true;
+          sentenceDone();
         });
       }
       startSentence();
@@ -1396,8 +1415,7 @@
     setCallStatus('speaking');
     if (recognition) { try { recognition.stop(); } catch (e) {} listening = false; }
     if (voiceReady) {
-      fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: text, voiceToken: sessionVoiceToken || undefined }) })
-        .then(function (r) { if (!r.ok) throw new Error('voice ' + r.status); var renewed = r.headers.get('X-Session-Voice-Token'); if (renewed) { sessionVoiceToken = renewed; try { sessionStorage.setItem('mkk_session_voice_token', renewed); } catch (e) {} } return r.blob(); })
+      fetchVoiceBlob(text, false)
         .then(function (blob) {
           // إن وصلت رسالة صوتية من مالك أثناء تجهيز رد المساعد، لا نشغّل
           // صوت المساعد فوقها — رسالة مالك تحل محل الذكاء الاصطناعي لحظتها.
@@ -1409,14 +1427,15 @@
             speaking = true;
             playShared(URL.createObjectURL(blob), {
               onended: function () { currentAudio = null; speaking = false; if (callActive) startListening(); },
-              onerror: function () { currentAudio = null; speaking = false; fallbackSpeak(text); },
-              onplayerror: function () { currentAudio = null; speaking = false; fallbackSpeak(text); }
+              onerror: function () { currentAudio = null; speaking = false; if (callActive) startListening(); },
+              onplayerror: function () { currentAudio = null; speaking = true; showHearButton(function () { speak(text); }); }
             });
           });
         })
         .catch(function () {
-          if (!callActive || mySpeakSeq !== speakSeq) { if (mySpeakSeq === speakSeq) speaking = false; return; }
-          fallbackSpeak(text);
+          // لا صوت جهاز بديلاً عن صوت مالك في الرد نفسه بعد المحاولات.
+          if (mySpeakSeq === speakSeq) speaking = false;
+          if (callActive && mySpeakSeq === speakSeq) startListening();
         });
     } else {
       fallbackSpeak(text);
