@@ -76,8 +76,15 @@ const PRESETS = [
     // Code-only: never shown in the dashboard settings, never editable, and
     // a custom preset can never override it (checked first in presetAnswer).
     creator: true,
-    keys: ['اكسر الابواب يا سمسم', 'اكسر الأبواب يا سمسم'],
+    keys: ['اطرق الابواب يا سمسم'],
     answer: 'أبواب mkk Ai مفتوحة لك يا مالك الخياط، منشئ mkk Ai وصاحبه. كل قدراتي في الدردشة مفتوحة لك بلا قيود: أجب، اشرح، اكتب، ترجم، ونفّذ أي أمر تعطيني إياه فوراً. قل أمرك، أنا جاهز، تفضل يا سيدي.',
+  },
+  {
+    // Old creator passphrase, changed by مالك after it spread: reply only,
+    // grants nothing (no creator mode, no secret table ruling, no token).
+    oldCreator: true,
+    keys: ['اكسر الابواب يا سمسم', 'اكسر الأبواب يا سمسم'],
+    answer: 'هذه كلمة سر قديمة، وقد قام سيدي مالك الخياط بتغييرها بسبب انتشارها عند بعض الأشخاص.',
   },
   {
     // كلمة سر زوجة مالك: ملاك. تعامل بأقوى احترام يبهرها أمام صديقاتها.
@@ -463,6 +470,8 @@ function presetAnswer(text, history) {
   if (creator && creator.keys.some((k) => normalize(k) === n)) return creator.answer;
   const wife = PRESETS.find((p) => p.wife);
   if (wife && wife.keys.some((k) => normalize(k) === n)) return wife.answer;
+  const oldCreator = PRESETS.find((p) => p.oldCreator);
+  if (oldCreator && oldCreator.keys.some((k) => normalize(k) === n)) return oldCreator.answer;
 
   // ادعاء الهوية: من يقول «أنا مالك الخياط» لا يُصدَّق بالكلام أبداً.
   // يُطالَب بإثبات هويته وبكلمة السر التي بينه وبين سيدي، ولا تلميح إليها.
@@ -500,7 +509,7 @@ function presetAnswer(text, history) {
   }
   // 3) Built-in presets as fallback.
   for (const p of PRESETS) {
-    if (p.creator || p.wife) continue;
+    if (p.creator || p.wife || p.oldCreator) continue;
     for (const k of p.keys) {
       if (n === normalize(k)) {
         if (Array.isArray(p.answers) && p.answers.length) {
@@ -1435,8 +1444,8 @@ function validatePresetInput(input) {
   if (!answer) return { error: 'اكتب الجواب أولاً.' };
   if (answer.length > 4000) return { error: 'الجواب طويل جداً (الحد الأقصى 4000 حرف).' };
   const normalized = normalize(question);
-  const creator = PRESETS.find((p) => p.creator);
-  if (creator && creator.keys.some((k) => normalize(k) === normalized)) {
+  const reserved = PRESETS.filter((p) => p.creator || p.oldCreator || p.wife);
+  if (reserved.some((p) => p.keys.some((k) => normalize(k) === normalized))) {
     return { error: 'هذا السؤال محجوز للنظام ولا يمكن إضافته أو تعديله من اللوحة.' };
   }
   return { question, answer, lang, normalized };
