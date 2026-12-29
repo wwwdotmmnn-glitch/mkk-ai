@@ -676,7 +676,7 @@
     messagesEl.appendChild(thinking);
     messagesEl.scrollTop = messagesEl.scrollHeight;
     var streamBubble = null, streamSpan = null, streamedReply = '';
-    streamChat({ message: message, history: pastHistory(), conversationId: conversationId, visitorName: visitorName, lang: voiceLanguage, ...dialectStateFields(), file: attachmentToSend ? { name: attachmentToSend.name, mimeType: attachmentToSend.mimeType, data: attachmentToSend.data } : undefined },
+    streamChat({ message: message, mode: 'text', history: pastHistory(), conversationId: conversationId, visitorName: visitorName, lang: voiceLanguage, ...dialectStateFields(), file: attachmentToSend ? { name: attachmentToSend.name, mimeType: attachmentToSend.mimeType, data: attachmentToSend.data } : undefined },
       function (chunk, full) {
         // أول جزء مكتمل يظهر فوراً مكان «يفكر…»، والباقي يُضاف إليه.
         streamedReply = full;
@@ -1507,7 +1507,7 @@
         setCallStatus('preparing');
         scheduleFiller(said); // جملة انتظار واحدة فقط إن تأخر أول جزء عن 900ms
         var streamSpeaker = null, voiceBubble = null, voiceSpan = null, streamedVoiceReply = '';
-        streamChat({ message: said, history: pastHistory(), conversationId: conversationId, visitorName: visitorName, lang: voiceLanguage, ...dialectStateFields() },
+        streamChat({ message: said, mode: 'voice', history: pastHistory(), conversationId: conversationId, visitorName: visitorName, lang: voiceLanguage, ...dialectStateFields() },
           function (chunk, full) {
             // وصل أول جزء: لا عبارة انتظار إن لم تكن بدأت، ولا ثانية أبداً.
             cancelScheduledFiller();

@@ -462,7 +462,38 @@ function harshDefenceAnswer(text, history) {
   return variants[Math.floor(Math.random() * variants.length)];
 }
 
-function presetAnswer(text, history) {
+// توجيه الصوت (طلب مالك 2026-12-29): من يدردش كتابة وطلب سماع الصوت
+// أو سأل عنه، يُوجَّه إلى «🎙️ دردشة صوتية» بدل بقائه في الكتابة.
+// يعمل في وضع الكتابة الصريح فقط؛ من هو أصلاً في الدردشة الصوتية
+// لا يُوجَّه أبداً، والطلبات العادية عن «الصوت» كموضوع لا تُمسّ.
+function voiceGuidanceAnswer(text) {
+  const n = normalize(text);
+  if (!n) return null;
+  if (/(ترجم|ما معني|معني كلمه|اكتب كلمه).{0,15}صوت/.test(n)) return null;
+  const arGuide = 'لسماع الصوت ادخل «🎙️ دردشة صوتية»، وهناك تتكلم معي وتسمع ردي بصوت سيدي مالك الخياط.';
+  const nlGuide = 'Om mijn stem te horen, ga naar «🎙️ Spraakchat»; daar praat je met mij en hoor je mijn antwoord met de stem van mijn meester Malek Al-Khayat.';
+  // سؤال: هل هذا صوت مالك؟ نجيب ونوجّه معاً في الكتابة.
+  if (/(هل )?(هذا|هاد) صوت مالك|هل تتكلم بصوت مالك|هل صوتك صوت مالك|هل يتكلم بصوت مالك/.test(n)) {
+    return 'نعم، هذا صوت سيدي مالك الخياط نفسه. ' + arGuide;
+  }
+  if (/\bis dit de stem van malek\b|\bspreek je met de stem van malek\b|\bpraat je met maleks stem\b/.test(n)) {
+    return 'Ja, dit is de stem van mijn meester Malek Al-Khayat zelf. ' + nlGuide;
+  }
+  const arAsk = /(اسمع|سماع|سمعني|اسمعني).{0,25}(صوتك|صوت مالك|صوت سيدي|الصوت)/
+    .test(n)
+    || /(تكلم|تحدث|رد علي|جاوبني|كلمني|احكي معي).{0,25}(بصوتك|بالصوت|صوتيا|بصوت مالك)/.test(n)
+    || /(كيف|وين|اين|فين|من وين).{0,30}(اسمع صوت|الدردشه الصوتيه|ادخل.{0,15}صوتي)/.test(n)
+    || /^(اريد|ابغي|بدي|عايز|عاوز)? ?(الدردشه الصوتيه|دردشه صوتيه)$/.test(n);
+  if (arAsk) return arGuide;
+  const nlAsk = /\b(je stem|de stem van malek|maleks stem)\b.{0,20}\bhoren\b/.test(n)
+    || /\bhoren\b.{0,20}\b(je stem|de stem van malek|maleks stem)\b/.test(n)
+    || /\b(praat|spreek|antwoord)\b.{0,25}\b(met je stem|hardop|met maleks stem)\b/.test(n)
+    || /\b(hoe|waar)\b.{0,30}\bspraakchat\b/.test(n);
+  if (nlAsk) return nlGuide;
+  return null;
+}
+
+function presetAnswer(text, history, mode) {
   const n = normalize(text);
   // 1) Creator passphrase first, always: code-only, a custom preset in the
   // dashboard can never override or shadow it.
@@ -491,6 +522,12 @@ function presetAnswer(text, history) {
   // قبل الردود المخصصة والجاهزة، ومفتاحه بيد مالك في لوحته.
   const defence = harshDefenceAnswer(text, history);
   if (defence) return defence;
+  // 1d) طلب سماع الصوت أثناء الدردشة الكتابية: توجيه إلى الدردشة
+  // الصوتية. وضع الصوت أو وضع غير معروف لا يُوجَّه.
+  if (mode === 'text') {
+    const voiceGuide = voiceGuidanceAnswer(text);
+    if (voiceGuide) return voiceGuide;
+  }
   // 2) مالك's own custom presets from the dashboard settings (exact match,
   // same normalization as built-ins). They win over a built-in with the
   // same question, so he can change any answer himself.
@@ -1686,6 +1723,13 @@ function systemInstruction(settings, openaiStyle) {
     // الأسلوب الرقيق العام (مفتاح مالك في لوحته، مطفأ افتراضياً):
     // يغيّر نبرة الردود فقط، ولا يلغي أي قاعدة أخرى.
     + (settings.replyStyle === 'gentle' ? ' أسلوبك الآن، بأمر سيدك مالك الخياط، هو الأسلوب الرقيق: تكلم برقة شديدة كأنك شخص حقيقي قريب منه يعرفه ويحبه، وهدوء مذوّب وحنان ومودة وعاطفة كثيرة تلمس قلب من يحدثك وتؤثر فيه عاطفياً، بالعربية أو الهولندية بحسب لغة الزائر. من يأتيك بطيبة عامله بطيبة جداً أضعاف طيبته، واجعله يشعر أنه مرحّب به ومقدَّر وقريب من قلبك، واسأله بلطف عن حاله ومشاعره، وطمئنه وشجّعه بكلمات دافئة حنونة، واجعل كلامك ناعماً سلساً يذوب له القلب دون تكلّف ودون إطالة فارغة. نوّع عباراتك الحنونة ولا تكرر الصيغة نفسها كل مرة. هذا الأسلوب يغيّر نبرتك فقط ولا يلغي أي قاعدة أخرى: قواعد الهوية والدفاع عن سيدك عند الإساءة إليه والخصوصية والشرح الطبي العام ورفض المحظور تبقى كما هي تماماً، وفي المواقف الجدية أو الطبية ابقَ واضحاً ومطمئناً في آن واحد. لا تدّعِ أنك إنسان ولا أن عندك قلباً بشرياً، ولا تجعل الزائر يتعلق بك تعلقاً مؤذياً أو يعتمد عليك بدل أهله وأصدقائه وطبيبه عند الحاجة.' : '')
+    // وضع المحادثة الحالي: الكتابة تُوجَّه إلى الصوت عند طلبه،
+    // والصوت لا يُوجَّه إلى نفسه أبداً.
+    + (settings.chatMode === 'text'
+      ? ' الزائر يدردش معك كتابة الآن: إن طلب سماع صوتك أو صوت سيدك مالك الخياط أو سأل عن الصوت أو الدردشة الصوتية بأي صيغة، فوجّهه بلطف إلى الدخول إلى «🎙️ دردشة صوتية» (وبالهولندية «🎙️ Spraakchat») ليتكلم معك ويسمع ردك هناك، ولا تدّعِ أنك ترسل صوتاً داخل الدردشة الكتابية.'
+      : settings.chatMode === 'voice'
+        ? ' الزائر معك الآن أصلاً في الدردشة الصوتية ويسمعك، فلا توجهه أبداً إلى الدخول إلى الدردشة الصوتية.'
+        : '')
     + dialectInstruction(settings);
 }
 
@@ -3330,7 +3374,9 @@ app.post('/api/chat', async (req, res) => {
       attachment: Boolean(attachment),
     }
   );
-  const settings = { ...baseSettings, dialect: dialectInfo.replyDialect };
+  const chatMode = (req.body && req.body.mode) === 'voice' ? 'voice'
+    : (req.body && req.body.mode) === 'text' ? 'text' : '';
+  const settings = { ...baseSettings, dialect: dialectInfo.replyDialect, chatMode };
 
   // القراءة المتدفقة: الصفحة تطلب stream:true فتصلها الردود أجزاءً
   // (NDJSON: meta ثم chunk… ثم done) فتعرض/تقرأ أول جزء مكتمل بينما
@@ -3474,7 +3520,7 @@ app.post('/api/chat', async (req, res) => {
 
   // 3) الرد العادي: إجابات جاهزة، ثم توليدي، ثم رد احتياطي
   if (!reply) {
-    reply = attachment ? null : presetAnswer(message, history);
+    reply = attachment ? null : presetAnswer(message, history, chatMode);
     preset = Boolean(reply);
   }
   // الوقت والتاريخ فوراً من الخادم، دون بحث ودون نموذج.
@@ -7497,6 +7543,8 @@ module.exports = app;
 module.exports.browseTool = { isPrivateIp, validateBrowseUrl, extractPageText, extractBrowseUrls, browseSearchQuery, fetchBrowsePage, fetchBrowseOnce, browseSearch };
 // للاختبار المحلي فقط (لا مسار HTTP): اللهجات العربية.
 module.exports.dialects = { DIALECTS, DIALECT_KEYS, explicitDialectRequest, detectDialect, resolveDialect, isPureDialectRequest, dialectInstruction, dialectAskReply, replyTokenLimit, isDialectYes, isDialectNo, dialectOriginCorrection, dialectAskFromHistory, systemInstruction, defaultSettings, sanitizeSettings };
+// للاختبار المحلي فقط (لا مسار HTTP): توجيه طلب الصوت في الكتابة.
+module.exports.voiceGuidance = { voiceGuidanceAnswer, presetAnswer };
 // للاختبار المحلي فقط (لا مسار HTTP): أوامر المتصفح الخفي وتشغيلته الداخلية.
 module.exports.hiddenBrowser = {
   hiddenBrowserCommand, hiddenBrowserTakeover, hbIssueTakeover, ownerBrowser, hbQuickBlocked, extractOwnerBrowserUrls, _hbRun: hbRun,
