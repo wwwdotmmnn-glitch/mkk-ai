@@ -1055,6 +1055,234 @@ async function saveForwardedQuestion(question, conversationId, visitorName) {
   return { saved: true };
 }
 
+// ---------------------------------------------------------------------------
+// توصيل رسالة الزائر إلى مالك + التعرف اللطيف على كثرة الأسئلة الشخصية
+// (طلب مالك 2026-12-30)
+// ---------------------------------------------------------------------------
+// 1) إن قال زائر إن عنده رسالة لمالك أو طلب التواصل معه، لا يُقال له أبداً
+//    «لا أستطيع الاتصال بمالك»: يُسأل عن اسمه ورسالته، ويُقال له إنها
+//    ستُوصَل إلى مالك، وتُحفظ في جدول forwarded_questions نفسه، فتظهر في
+//    قسم «الأسئلة والرسائل الموصَّلة إليك» الموجود أصلاً في لوحة مالك.
+//    الحالة تُستنتج من تاريخ المحادثة (علامات في ردود المساعد)، فلا حالة
+//    خادم جديدة ولا جدول جديد.
+// 2) إن كثرت أسئلة الزائر الشخصية عن مالك أو عن الموقع (ثلاثة فأكثر في
+//    المحادثة)، يُلحق بالجواب سؤال لطيف واحد فقط للتعرف عليه باسمه،
+//    بحجة محبة التعرف، وإن رفض أو تجاهل فلا إلحاح ولا تكرار، ولا يُكشف
+//    أي معلومة خاصة، وحدّ الأشخاص القائم يبقى كما هو.
+const MSG_ASK_BOTH = 'أهلاً بك، سأوصل رسالتك إلى مالك الخياط. ما اسمك؟ وما رسالتك له؟';
+const MSG_ASK_NAME = 'تمام، سأوصلها إلى مالك الخياط. ما اسمك حتى أذكر له من أرسلها؟';
+const MSG_ASK_MESSAGE_PREFIX = 'تشرفنا يا ';
+const MSG_ASK_MESSAGE_SUFFIX = '. ما رسالتك إلى مالك الخياط؟ اكتبها وسأوصلها له.';
+const MSG_DELIVERED_PREFIX = 'تم توصيل رسالتك إلى مالك الخياط';
+const PROBING_ASK_AR = 'وبالمناسبة، أسئلتك عن مالك والموقع أسعدتني، وأحب أتعرف عليك: ما اسمك؟ وإن لم تحب أن تقول، فلا مشكلة أبداً، نكمل عادي.';
+const PROBING_ASK_NL = 'En mag ik vragen wie u bent? Wat is uw naam? Als u dat liever niet zegt, geen probleem, dan gaan we gewoon verder.';
+
+function isMessageDeliveryRequest(text) {
+  const n = normalize(text);
+  if (!n) return false;
+  // طلب كتابة/ترجمة رسالة ليس طلب توصيل.
+  if (/(ترجم|معنى كلمه|اكتب لي رساله|اكتب رساله|صياغه رساله)/.test(n)
+      && !/(اوصل|توصل|بلغ|قل لمالك|قول لمالك)/.test(n)) return false;
+  const patterns = [
+    /(لدي|عندي|معي) رساله/,
+    /رساله (الى|ل) ?مالك/,
+    /(اوصل|توصل|وصل|بلغ|ابلغ|خبر|اخبر) (لي )?(رسالتي|رساله|كلامي|هذا|هذه)? ?(الى |ل)?مالك/,
+    /(قل|قول) لمالك/,
+    /(اريد|بدي|عايز|اشتي|ابي|حابب) (ان )?(اتواصل|اتكلم|احكي|اكلم) مع مالك/,
+    /كيف (اتواصل|اتصل|اكلم|احكي) (مع )?(مالك|معه)/,
+    /تواصل مع مالك/,
+    /اتصال بمالك/,
+    /(هل )?(يمكنك|تقدر|تستطيع) (توصيل|توصل|اوصل|ابلاغ)/,
+    /bericht aan malek/, /boodschap voor malek/,
+    /contact met malek/, /door ?geven aan malek/, /zeg tegen malek/,
+  ];
+  return patterns.some((re) => re.test(n));
+}
+
+// اسم الزائر من كلامه: «اسمي أحمد» أو «أنا أحمد» أو اسم مجرد قصير.
+// لا يُصدَّق ادعاء أنه مالك؛ يُحفظ الاسم كما قاله فقط.
+function extractVisitorName(text) {
+  const raw = String(text || '').trim();
+  const n = normalize(raw);
+  if (!n) return null;
+  const intro = raw.match(/(?:اسمي|أنا اسمي|انا اسمي|أنا|انا|معك|معاك)\s+([^\s،,.:؛!?؟]+(?:\s+[^\s،,.:؛!?؟]+){0,2})/);
+  if (intro) {
+    const stop = new Set(['و', 'من', 'عمري', 'عندي', 'اريد', 'بدي', 'جاي', 'جئت', 'هنا', 'صديق', 'قريب', 'جار']);
+    const words = intro[1].split(/\s+/).filter((w) => w && !stop.has(normalize(w)));
+    // «أنا مالك الخياط» ادعاء هوية لا اسم عادي؛ يبقى كما قاله موسوماً.
+    if (words.length) return words.join(' ').slice(0, 60);
+  }
+  const words = raw.split(/\s+/).filter(Boolean);
+  const questionWords = ['من', 'ما', 'ماذا', 'كيف', 'اين', 'أين', 'كم', 'هل', 'متى', 'لماذا', 'شو', 'ايش'];
+  if (words.length >= 1 && words.length <= 3
+      && !questionWords.includes(normalize(words[0]))
+      && !/(اريد|بدي|رساله|مالك الخياط يرحب)/.test(n)) {
+    return raw.replace(/[.!؟?،,]+$/g, '').slice(0, 60);
+  }
+  return null;
+}
+
+function isNameRefusal(text) {
+  const n = normalize(text);
+  return /^(لا|لا شكرا|لا اريد|ما اريد|ما بدي|ما بحب|افضل لا|بدون اسم|سر|ما اقول|لن اقول|مش لازم|no|nee)$/.test(n)
+    || /(لا اريد ان اقول|ما بدي اقول|افضل ما اقول|خليها سر|بدون ما اقول اسمي)/.test(n);
+}
+
+function isFlowCancel(text) {
+  const n = normalize(text);
+  return /^(الغي|الغاء|خلاص لا|لا خلاص|بطلت|انس الموضوع|اترك الموضوع)$/.test(n);
+}
+
+// نص الرسالة داخل طلب التوصيل نفسه إن وُجد: «قل لمالك أن…» أو بعد نقطتين.
+function inlineDeliveryMessage(text) {
+  const raw = String(text || '').trim();
+  const colon = raw.split(/[:：]/);
+  if (colon.length > 1 && isMessageDeliveryRequest(colon[0]) && colon.slice(1).join(':').trim().length >= 2) {
+    return colon.slice(1).join(':').trim().slice(0, 2000);
+  }
+  const m = raw.match(/(?:قل|قول|بلّغ|بلغ|أخبر|اخبر|أوصل|اوصل)\s+(?:لي\s+)?(?:ل)?مالك(?:\s+الخياط)?\s+(?:أن|ان|إن|بأن|بان)?\s*(.+)$/);
+  if (m && m[1] && normalize(m[1]).length >= 3 && !/^(رساله|رسالتي)$/.test(normalize(m[1]))) {
+    return m[1].trim().slice(0, 2000);
+  }
+  return null;
+}
+
+// إعادة بناء حالة توصيل الرسالة من التاريخ وحده.
+function messageFlowState(history) {
+  const state = { active: false, name: null, message: null, awaiting: null };
+  if (!Array.isArray(history)) return state;
+  for (const m of history) {
+    if (!m || !m.content) continue;
+    const content = String(m.content);
+    if (m.role === 'assistant') {
+      if (content.includes(MSG_ASK_BOTH)) { state.active = true; state.awaiting = 'both'; }
+      else if (content.includes(MSG_ASK_NAME)) { state.active = true; state.awaiting = 'name'; }
+      else if (content.includes(MSG_ASK_MESSAGE_SUFFIX)) { state.active = true; state.awaiting = 'message'; }
+      else if (content.includes(MSG_DELIVERED_PREFIX) || content.includes('لن أوصل الرسالة')) {
+        state.active = false; state.name = null; state.message = null; state.awaiting = null;
+      } else if (state.active && state.awaiting) {
+        // رد آخر من المساعد يعني أن الزائر ترك الموضوع؛ تُغلق الحالة.
+        state.active = false; state.name = null; state.message = null; state.awaiting = null;
+      }
+    } else if (m.role === 'user') {
+      if (!state.active && isMessageDeliveryRequest(content)) {
+        state.active = true;
+        state.name = extractVisitorName(content) && /(اسمي|انا اسمي|أنا اسمي)/.test(content)
+          ? extractVisitorName(content) : null;
+        state.message = inlineDeliveryMessage(content);
+        state.awaiting = null; // يحدده رد المساعد التالي
+      } else if (state.active && state.awaiting) {
+        applyFlowAnswer(state, content);
+      }
+    }
+  }
+  return state;
+}
+
+function applyFlowAnswer(state, text) {
+  const raw = String(text || '').trim();
+  if (isFlowCancel(raw)) { state.active = false; state.awaiting = 'cancelled'; return; }
+  if (state.awaiting === 'name') {
+    state.name = isNameRefusal(raw) ? 'زائر لم يذكر اسمه' : (extractVisitorName(raw) || raw.slice(0, 60));
+  } else if (state.awaiting === 'message') {
+    state.message = raw.slice(0, 2000);
+  } else if (state.awaiting === 'both') {
+    const named = /(اسمي|انا اسمي|أنا اسمي)/.test(raw) ? extractVisitorName(raw) : null;
+    const words = raw.split(/\s+/).filter(Boolean);
+    if (named && words.length > 4) {
+      state.name = named;
+      state.message = raw.replace(/(?:اسمي|أنا اسمي|انا اسمي)\s+[^\s،,.:؛]+(?:\s+[^\s،,.:؛]+){0,2}[،,]?\s*/, '').trim().slice(0, 2000) || null;
+    } else if (words.length <= 3 && extractVisitorName(raw) && !isNameRefusal(raw)) {
+      state.name = extractVisitorName(raw);
+    } else if (isNameRefusal(raw)) {
+      state.name = 'زائر لم يذكر اسمه';
+    } else {
+      state.message = raw.slice(0, 2000);
+    }
+  }
+  state.awaiting = null;
+}
+
+// خطوة واحدة: يعيد { reply } أو { saveName, saveMessage } أو null إن لم
+// يكن هذا طلب توصيل ولا جواباً داخل حالة توصيل قائمة.
+function messageDeliveryStep(history, message) {
+  const state = messageFlowState(history);
+  if (!state.active) {
+    if (!isMessageDeliveryRequest(message)) return null;
+    state.active = true;
+    state.name = /(اسمي|انا اسمي|أنا اسمي)/.test(String(message || ''))
+      ? extractVisitorName(message) : null;
+    state.message = inlineDeliveryMessage(message);
+  } else if (state.awaiting) {
+    applyFlowAnswer(state, message);
+    if (state.awaiting === 'cancelled' || !state.active) {
+      return { reply: 'حسناً، لن أوصل الرسالة. كيف أستطيع مساعدتك؟' };
+    }
+  } else {
+    return null;
+  }
+  if (state.name && state.message) {
+    return { saveName: state.name, saveMessage: state.message };
+  }
+  if (state.message && !state.name) return { reply: MSG_ASK_NAME };
+  if (state.name && !state.message) {
+    return { reply: MSG_ASK_MESSAGE_PREFIX + state.name + MSG_ASK_MESSAGE_SUFFIX };
+  }
+  return { reply: MSG_ASK_BOTH };
+}
+
+// سؤال فضولي/شخصي عن مالك أو الموقع، لعدّ كثرتها فقط.
+function isProbingQuestion(text) {
+  const n = normalize(text);
+  if (!n || isMessageDeliveryRequest(text)) return false;
+  if (/(ما هذا الموقع|ما هو الموقع|ما هو هذا الموقع|من صاحب الموقع|من صنع الموقع|من بنى الموقع|من برمج|كيف عمل مالك الموقع|كيف صنع مالك|كيف بنى مالك|كيف يعمل الموقع|كم كلف الموقع|متى عمل الموقع|من صنعك|من صممك|من بناك|من انت)/.test(n)) return true;
+  if (/(عمره|يسكن|ساكن|زوجته|عائلته|اهله|اولاده|رقمه|حسابه|انستقرامه|واتسابه|عنوانه|راتبه|دخله|يربح|متزوج|جنسيته|من اين هو|بيته|سيارته|شغله|عمله|وظيفته|مدرسته|جامعته)/.test(n)
+      && /(مالك|هو|ه |صاحبك|سيدك|منشئك)/.test(n + ' ')) return true;
+  if (/مالك/.test(n) && /^(من|ما|ماذا|كيف|اين|كم|هل|متى|لماذا|شو|ايش|وين)\s/.test(n)) return true;
+  if (/(علاقتك بمالك|تعرف مالك|قريب من مالك|صديق مالك|جار مالك)/.test(n)) return true;
+  return false;
+}
+
+function probingQuestionCount(history, message) {
+  let count = isProbingQuestion(message) ? 1 : 0;
+  if (Array.isArray(history)) {
+    for (const m of history) {
+      if (m && m.role === 'user' && isProbingQuestion(m.content)) count += 1;
+    }
+  }
+  return count;
+}
+
+function probingAskAlready(history) {
+  return Array.isArray(history) && history.some((m) => m && m.role === 'assistant'
+    && (String(m.content || '').includes('أحب أتعرف عليك: ما اسمك؟')
+      || String(m.content || '').includes('mag ik vragen wie u bent')));
+}
+
+// جواب الزائر على سؤال التعرف: رفض بلا إلحاح، أو اسم بترحيب، أو تجاهل
+// بسؤال جديد فيُترك وشأنه ولا يُعاد السؤال.
+function probingAnswerStep(history, message) {
+  if (!Array.isArray(history) || !history.length) return null;
+  const lastAssistant = [...history].reverse().find((m) => m && m.role === 'assistant');
+  const lastText = lastAssistant ? String(lastAssistant.content || '') : '';
+  const askedAr = lastText.includes('أحب أتعرف عليك: ما اسمك؟');
+  const askedNl = lastText.includes('mag ik vragen wie u bent');
+  if (!askedAr && !askedNl) return null;
+  if (isNameRefusal(message) || isNo(message)) {
+    return askedNl
+      ? 'Helemaal goed, geen probleem. Waarmee kan ik u helpen?'
+      : 'تمام، لا مشكلة أبداً، نكمل عادي. كيف أخدمك؟';
+  }
+  if (isProbingQuestion(message) || /[؟?]/.test(String(message || ''))) return null;
+  const words = String(message || '').trim().split(/\s+/).filter(Boolean);
+  if (words.length > 5) return null;
+  const name = extractVisitorName(message);
+  if (!name) return null;
+  return askedNl
+    ? 'Aangenaam, ' + name + ', welkom. Waarmee kan ik u helpen?'
+    : 'تشرفنا يا ' + name + '، أهلاً بك. كيف أخدمك اليوم؟';
+}
+
 const FORWARD_PROMPT = 'هذا سؤال يتعلق بمالك الخياط شخصياً، ولا أستطيع الإجابة عنه. هل تريد أن أوصل هذا السؤال إلى مالك الخياط؟ اكتب «نعم» للتوصيل، أو «لا» للمتابعة.';
 function supabaseUrl() {
   return (process.env.SUPABASE_URL || '').replace(/\/$/, '');
@@ -1730,6 +1958,7 @@ function systemInstruction(settings, openaiStyle) {
       : settings.chatMode === 'voice'
         ? ' الزائر معك الآن أصلاً في الدردشة الصوتية ويسمعك، فلا توجهه أبداً إلى الدخول إلى الدردشة الصوتية.'
         : '')
+    + 'إن قال زائر إن عنده رسالة لمالك الخياط أو طلب التواصل معه، فلا تقل أبداً إنك لا تستطيع الاتصال بمالك: قل إنك ستوصل رسالته إليه، واسأله عن اسمه وعن رسالته. وإن كثرت أسئلته الشخصية عن مالك أو عن الموقع، فاسأله بلطف مرة واحدة عن اسمه بحجة أنك تحب التعرف عليه، وإن رفض فلا تلحّ. لا تكشف أي معلومة خاصة عن مالك أو عائلته أو أشخاص آخرين لم يأذن بها مالك. '
     + dialectInstruction(settings);
 }
 
@@ -3467,6 +3696,43 @@ app.post('/api/chat', async (req, res) => {
   }
   // === END secret-table-ruling call ===
 
+  // توصيل رسالة الزائر إلى مالك (2026-12-30): يسبق اللهجة والتصفح
+  // والأسئلة الشخصية والردود الجاهزة، حتى لا يُقال أبداً «لا أستطيع
+  // الاتصال بمالك». كلمة سر مالك/ملاك وحدها لا تُبتلع كرسالة.
+  let messageFlowHandled = false;
+  if (!reply && !attachment) {
+    const isPassphrase = PRESETS.some((x) => (x.creator || x.wife)
+      && x.keys.some((k) => normalize(k) === normalize(message)));
+    if (!isPassphrase) {
+      const step = messageDeliveryStep(history, message);
+      if (step && step.reply) {
+        reply = step.reply; preset = true; messageFlowHandled = true;
+      } else if (step && step.saveMessage) {
+        messageFlowHandled = true; preset = true;
+        let cid = (req.body && req.body.conversationId) || null;
+        if (!cid && process.env.SUPABASE_URL && supabaseWriteKey()) {
+          const created = await ensureConversation(step.saveName, null, visitorHintFromReq(req));
+          cid = created.id;
+        }
+        const claimedMalek = normalize(step.saveName) === 'مالك' || normalize(step.saveName) === 'مالك الخياط';
+        const questionText = claimedMalek
+          ? '✉️ رسالة إلى مالك من شخص قال إن اسمه مالك الخياط: ' + step.saveMessage
+          : '✉️ رسالة إلى مالك من ' + step.saveName + ': ' + step.saveMessage;
+        const savedMsg = await saveForwardedQuestion(
+          questionText, cid,
+          step.saveName === 'زائر لم يذكر اسمه' ? null : step.saveName);
+        forwarded = savedMsg.saved;
+        reply = savedMsg.saved
+          ? MSG_DELIVERED_PREFIX + '، وسيقرأها عندما يراها. شكراً لك'
+            + (step.saveName === 'زائر لم يذكر اسمه' ? '.' : ' يا ' + step.saveName + '.')
+          : 'سجلت رسالتك هنا، لكن لم أستطع حفظها في قسم التوصيل الآن. جرّب مجدداً بعد قليل، وسأوصلها إلى مالك الخياط.';
+      } else {
+        const probingReply = probingAnswerStep(history, message);
+        if (probingReply) { reply = probingReply; preset = true; messageFlowHandled = true; }
+      }
+    }
+  }
+
   // طلب لهجة صريح وحده: تأكيد فوري بنفس اللهجة، وتثبت للمحادثة كلها
   // حتى يطلب الزائر تغييرها.
   if (!attachment && dialectInfo.explicit && isPureDialectRequest(message)) {
@@ -3547,6 +3813,22 @@ app.post('/api/chat', async (req, res) => {
         : (/[\u0600-\u06FF]/.test(message)
           ? ((DIALECTS[dialectInfo.replyDialect] && DIALECTS[dialectInfo.replyDialect].fallback) || settings.fallbackAr)
           : settings.fallbackNl);
+    }
+  }
+
+
+  // كثرة الأسئلة الشخصية عن مالك/الموقع (ثلاثة فأكثر): سؤال تعرف لطيف
+  // واحد فقط يُلحق بالجواب العادي، لا مع سؤال التوصيل ولا مع الاعتذار
+  // ولا إن كان اسم الزائر معروفاً أصلاً. الرفض أو التجاهل بلا إلحاح.
+  if (!attachment && !messageFlowHandled && reply
+      && reply !== settings.forwardPrompt
+      && reply !== settings.fallbackAr && reply !== settings.fallbackNl
+      && isProbingQuestion(message)
+      && probingQuestionCount(history, message) >= 3
+      && !probingAskAlready(history)) {
+    const knownName = String((req.body && req.body.visitorName) || '').trim();
+    if (!knownName || knownName === 'زائر') {
+      reply = reply + '\n\n' + (nlLang ? PROBING_ASK_NL : PROBING_ASK_AR);
     }
   }
 
@@ -7545,6 +7827,7 @@ module.exports.browseTool = { isPrivateIp, validateBrowseUrl, extractPageText, e
 module.exports.dialects = { DIALECTS, DIALECT_KEYS, explicitDialectRequest, detectDialect, resolveDialect, isPureDialectRequest, dialectInstruction, dialectAskReply, replyTokenLimit, isDialectYes, isDialectNo, dialectOriginCorrection, dialectAskFromHistory, systemInstruction, defaultSettings, sanitizeSettings };
 // للاختبار المحلي فقط (لا مسار HTTP): توجيه طلب الصوت في الكتابة.
 module.exports.voiceGuidance = { voiceGuidanceAnswer, presetAnswer };
+module.exports.messageDelivery = { isMessageDeliveryRequest, extractVisitorName, isNameRefusal, inlineDeliveryMessage, messageFlowState, messageDeliveryStep, isProbingQuestion, probingQuestionCount, probingAskAlready, probingAnswerStep, MSG_ASK_BOTH, MSG_ASK_NAME, PROBING_ASK_AR };
 // للاختبار المحلي فقط (لا مسار HTTP): أوامر المتصفح الخفي وتشغيلته الداخلية.
 module.exports.hiddenBrowser = {
   hiddenBrowserCommand, hiddenBrowserTakeover, hbIssueTakeover, ownerBrowser, hbQuickBlocked, extractOwnerBrowserUrls, _hbRun: hbRun,

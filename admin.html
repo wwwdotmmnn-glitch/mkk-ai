@@ -274,7 +274,7 @@
     </section>
 
     <section class="card">
-      <h2>الأسئلة الموصَّلة إليك</h2>
+      <h2>الأسئلة والرسائل الموصَّلة إليك</h2>
       <div id="questions"><p class="muted">جارٍ التحميل…</p></div>
     </section>
 
@@ -433,7 +433,7 @@
       var box = $('questions');
       if (r.status === 401) { showLogin(); return; }
       var qs = (r.body && r.body.questions) || [];
-      if (!qs.length) { box.innerHTML = '<p class="muted">لا أسئلة جديدة.</p>'; return; }
+      if (!qs.length) { box.innerHTML = '<p class="muted">لا أسئلة أو رسائل جديدة.</p>'; return; }
       box.innerHTML = qs.map(function (q) {
         return '<div class="q">' +
           '<div class="conv-meta">' + esc(q.visitor_name || 'زائر') + ' — ' + esc(fmtDate(q.created_at)) + '</div>' +
