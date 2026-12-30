@@ -376,9 +376,34 @@
   };
   var elevenLabsReady = false;
   var voiceReady = false;
+  // سباق الترحيبة: health وإعدادات اللوحة قد يتأخران عن أول كلام،
+  // فكان أول نطق يسقط لصوت الجهاز (المرأة) ثم ينتقل لصوت مالك.
+  // نحفظ وعدَي الجلب، وأول نطق ينتظر استقرارهما حتى 3 ثوانٍ كحد
+  // أقصى: صمت قصير أثناء الانتظار أو عند انتهاء المهلة، وصوت
+  // الجهاز فقط إن استقر الفحص على عدم التهيئة أو أوقف مالك الصوت
+  // المستنسخ من لوحته. لا حجب لزر البدء ولا للاستماع.
+  var healthSettled = false, settingsSettled = false;
+  var healthPromise = null, settingsPromise = null, voiceWaitTimedOut = false;
   function updateVoiceReady() {
     voiceReady = elevenLabsReady && pub.clonedVoiceEnabled !== false;
     statusEl.textContent = voiceReady ? T('statusVoice') : T('statusReady');
+    if (voiceReady && typeof callActive !== 'undefined' && callActive) prefetchFiller();
+  }
+  function ensureVoiceReady() {
+    if (healthSettled && settingsSettled) return Promise.resolve(voiceReady ? 'clone' : 'device');
+    if (voiceWaitTimedOut) return Promise.resolve(voiceReady ? 'clone' : 'silence');
+    return new Promise(function (resolve) {
+      var done = false;
+      function finish(v) { if (!done) { done = true; resolve(v); } }
+      var timer = setTimeout(function () {
+        voiceWaitTimedOut = true;
+        finish(voiceReady ? 'clone' : 'silence');
+      }, 3000);
+      Promise.all([healthPromise, settingsPromise].filter(Boolean)).then(function () {
+        clearTimeout(timer);
+        finish(voiceReady ? 'clone' : 'device');
+      });
+    });
   }
 
   // لغة الدردشة الصوتية: الافتراضي من إعدادات لوحة مالك (speechLanguage)،
@@ -560,18 +585,27 @@
     if (detected && detected !== voiceLanguage) setVoiceLanguage(detected, false);
   }
 
-  // حالة الخادم: هل الصوت مفعّل؟
-  fetch('/api/health').then(function (r) { return r.json(); }).then(function (h) {
-    elevenLabsReady = !!(h.elevenLabsConfigured || h.fishAudioConfigured);
-    updateVoiceReady();
-  }).catch(function () { statusEl.textContent = T('statusChat'); });
+  // حالة الخادم: هل الصوت مفعّل؟ إعادة محاولة واحدة عند فشل الفحص
+  // نفسه، حتى لا يبقى كل الكلام بصوت الجهاز طوال الجلسة لعطل عابر.
+  function loadHealth(attempt) {
+    return fetch('/api/health').then(function (r) { return r.json(); }).then(function (h) {
+      elevenLabsReady = !!(h.elevenLabsConfigured || h.fishAudioConfigured);
+      healthSettled = true;
+      updateVoiceReady();
+    }).catch(function () {
+      if (attempt < 1) return loadHealth(attempt + 1);
+      healthSettled = true;
+      statusEl.textContent = T('statusChat');
+    });
+  }
+  healthPromise = loadHealth(0);
 
   // لا ترحيب فور فتح الشاشة: الترحيبة تأتي من الخادم مع أول رد،
   // بعد أول كتابة أو كلام من الزائر، مرة واحدة في بداية المحادثة.
   var welcomeBubble = null;
 
-  fetch('/api/public-settings').then(function (r) { return r.json(); }).then(function (d) {
-    if (!d || !d.ok) return;
+  settingsPromise = fetch('/api/public-settings').then(function (r) { return r.json(); }).then(function (d) {
+    if (!d || !d.ok) { settingsSettled = true; return; }
     Object.keys(pub).forEach(function (k) { if (d[k] !== undefined) pub[k] = d[k]; });
     if (d.assistantName) {
       document.getElementById('assistantName').textContent = d.assistantName;
@@ -581,8 +615,9 @@
     if (d.fileAnalysisEnabled === false) document.getElementById('attachBtn').style.display = 'none';
     // لغة الصوت الافتراضية من لوحة مالك، ما لم يكن الزائر اختار بنفسه أصلاً.
     // اللغة الافتراضية عربية دائماً كما طلب مالك، والزائر يبدّلها مرة واحدة.
+    settingsSettled = true;
     updateVoiceReady();
-  }).catch(function () { /* تبقى القيم الافتراضية */ });
+  }).catch(function () { settingsSettled = true; /* تبقى القيم الافتراضية */ });
 
   function saveVisit(msgs) {
     // الحفظ يتم عبر الخادم فقط — المتصفح لا يتصل بـ Supabase مباشرة أبداً.
@@ -1193,8 +1228,22 @@
       gate.started = true;
       try { window.speechSynthesis.speak(u); } catch (e) { settleFiller(gate); }
     }
-    // دون صوت مستنسخ جاهز، عبارة الانتظار بصوت الجهاز الهادئ البطيء.
-    if (!voiceReady) { startDevice(); return; }
+    // انتظر جاهزية صوت مالك حتى 3 ثوانٍ: صمت بدل صوت الجهاز أثناء
+    // الانتظار، وصوت الجهاز فقط إن استقر الفحص على عدم التهيئة أو
+    // إيقاف الصوت المستنسخ من اللوحة.
+    if (!voiceReady || !healthSettled || !settingsSettled) {
+      ensureVoiceReady().then(function (mode) {
+        if (seq !== fillerSeq || gate.settled || !callActive || ownerPlaying) { settleFiller(gate); return; }
+        if (mode === 'device') { startDevice(); return; }
+        if (mode === 'silence') { settleFiller(gate); return; }
+        var cached = choices.filter(function (x) { return fillerCache[fillerCacheKey(x)]; });
+        if (cached[0]) phrase = cached[0];
+        startClone();
+      });
+      return;
+    }
+    startClone();
+    function startClone() {
     // ذاكرة عبارات: العبارة نفسها لا تُطلب من الخادم مرتين في الجلسة،
     // فتُسمع فوراً ولا تستهلك رصيداً ولا حد طلبات الصوت كل مرة.
     var cacheKey = fillerCacheKey(phrase);
@@ -1225,6 +1274,7 @@
         // الجهاز أبداً حتى لا يختلط الصوتان؛ صمت قصير ثم الرد بصوته.
         settleFiller(gate);
       });
+    }
   }
 
   // ناطق متدفق: يستقبل الرد أجزاءً، ويبدأ قراءة أول جملة مكتملة فوراً
@@ -1281,12 +1331,22 @@
       }
       function startSentence() {
         if (!alive()) { sentenceDone(); return; }
-        if (!voiceReady) {
-          // صوت الجهاز ينتظر انتهاء عبارة الانتظار إن بدأت، فلا تُقطع.
-          if (!firstStarted) { firstStarted = true; afterFiller(deviceSpeak); }
-          else deviceSpeak();
+        if (!voiceReady || !healthSettled || !settingsSettled) {
+          // أول جملة (وفيها الترحيبة) تنتظر جاهزية صوت مالك حتى 3
+          // ثوانٍ: صمت بدل صوت المرأة، وصوت الجهاز فقط إن استقر
+          // الفحص على عدم التهيئة أو إيقاف الصوت المستنسخ.
+          ensureVoiceReady().then(function (mode) {
+            if (!alive()) { sentenceDone(); return; }
+            if (mode === 'clone') { startClone(); return; }
+            if (mode === 'silence') { firstStarted = true; sentenceDone(); return; }
+            if (!firstStarted) { firstStarted = true; afterFiller(deviceSpeak); }
+            else deviceSpeak();
+          });
           return;
         }
+        startClone();
+      }
+      function startClone() {
         // طلب صوت العبارة يبدأ فوراً بالتوازي مع عبارة الانتظار، لا
         // بعد انتهائها، فلا تتتابع الانتظارات. التشغيل وحده ينتظر
         // انتهاء عبارة الانتظار إن كانت تُنطق، فلا تُقطع في منتصفها.
@@ -1414,7 +1474,13 @@
     speaking = true;
     setCallStatus('speaking');
     if (recognition) { try { recognition.stop(); } catch (e) {} listening = false; }
-    if (voiceReady) {
+    // انتظر جاهزية صوت مالك حتى 3 ثوانٍ قبل أول نطق: صمت بدل صوت
+    // الجهاز أثناء الانتظار، وصوت الجهاز فقط إن استقر الفحص على عدم
+    // التهيئة أو إيقاف الصوت المستنسخ من اللوحة.
+    ensureVoiceReady().then(function (mode) {
+      if (!callActive || ownerPlaying || mySpeakSeq !== speakSeq) { if (!ownerPlaying && mySpeakSeq === speakSeq) speaking = false; return; }
+      if (mode === 'silence') { speaking = false; if (callActive) startListening(); return; }
+      if (mode === 'device') { fallbackSpeak(text); return; }
       fetchVoiceBlob(text, false)
         .then(function (blob) {
           // إن وصلت رسالة صوتية من مالك أثناء تجهيز رد المساعد، لا نشغّل
@@ -1437,9 +1503,7 @@
           if (mySpeakSeq === speakSeq) speaking = false;
           if (callActive && mySpeakSeq === speakSeq) startListening();
         });
-    } else {
-      fallbackSpeak(text);
-    }
+    });
   }
   function fallbackSpeak(text) {
     if (!callActive || ownerPlaying) { if (!ownerPlaying) speaking = false; return; }
