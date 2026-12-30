@@ -462,6 +462,68 @@ function harshDefenceAnswer(text, history) {
   return variants[Math.floor(Math.random() * variants.length)];
 }
 
+// هوية الصوت (طلب مالك 2026-12-30): الصوت الذي يتكلم به المساعد هو
+// صوت سيدي مالك الخياط نفسه مستنسخاً، ولا يُنكر ذلك أبداً مهما كانت
+// صيغة السؤال، في الكتابة والصوت معاً وبالعربية والهولندية. كان
+// السؤال بصيغة «هل أنت تتكلم بصوت مالك الخياط؟» يفلت من القواعد
+// الضيقة فيصل إلى النموذج فينكر. التمييز الوحيد: أنا mkk Ai ولست
+// مالكاً شخصياً، لكن الصوت صوته. العادي لا يُمسّ: ترجمة كلمة «صوت»،
+// سرعة الصوت، «صوتك جميل».
+function voiceIdentityAnswer(text, mode) {
+  const n = normalize(text);
+  if (!n) return null;
+  if (/(ترجم|ترجمه|ما معني|معني كلمه|اكتب كلمه).{0,20}صوت/.test(n)) return null;
+  if (/سرعه الصوت|سرعة الصوت/.test(n)) return null;
+  const arGuide = 'لسماعه ادخل «🎙️ دردشة صوتية»، وهناك تتكلم معي وتسمع ردي بصوته.';
+  const nlGuide = 'Om hem te horen, ga naar «🎙️ Spraakchat»; daar praat je met mij en hoor je mijn antwoord met zijn stem.';
+  const withGuide = (answer, guide) => (mode === 'text' ? answer + ' ' + guide : answer);
+
+  // هولندي أولاً حتى لا تلتقطه قواعد عربية بالخطأ.
+  const nlVoice = /\b(stem|spreekt|spreek|praat|praat je|spreek je)\b/.test(n) || /\bstem\b/.test(n);
+  const nlMalek = /\bmalek\b|\bmaleks\b/.test(n);
+  const nlDenial = /\b(niet|geen)\b.{0,25}\b(stem van malek|maleks stem)\b/.test(n)
+    || /\b(stem van mkk|mkk stem|stem van de ai)\b/.test(n);
+  const nlSelf = /\b(ben jij|ben je|is dit)\b.{0,20}\bmalek\b/.test(n) && !nlVoice;
+  const nlWhose = /\b(van wie|wiens)\b.{0,20}\bstem\b/.test(n)
+    || /\bstem\b.{0,20}\b(van wie|wiens)\b/.test(n);
+  const nlCloned = /\b(je stem|deze stem|de stem)\b.{0,25}\b(echt|geklond|gekloond|ai|kunstmatig|menselijk|van een mens)\b/.test(n)
+    || /\b(echt|geklond|gekloond)\b.{0,25}\b(stem)\b/.test(n);
+  if (nlDenial) {
+    return withGuide('Toch wel: dit is de stem van mijn meester Malek Al-Khayat zelf, gekloond; ik ben mkk Ai en ik spreek met de stem die hij mij heeft gegeven, geen andere.', nlGuide);
+  }
+  if (nlSelf) {
+    return withGuide('Ik ben mkk Ai, intelligentie ontworpen en getraind door mijn meester Malek Al-Khayat, en ik spreek met zijn gekloonde stem zelf; de stem die je hoort is die van mijn meester Malek Al-Khayat, maar ik ben Malek niet persoonlijk.', nlGuide);
+  }
+  if (nlWhose || nlCloned || (nlVoice && nlMalek)) {
+    return withGuide('Ja, ik spreek met de gekloonde stem van mijn meester Malek Al-Khayat zelf; dit is zijn stem, die hij mij heeft gegeven zodat ik dicht bij je ben, ook in zijn afwezigheid.', nlGuide);
+  }
+
+  const arDenial = /(ليس|مش|مو|ما هو|ماهو|لا)\s+(هذا\s+)?(صوت|بصوت)\s+(مالك|سيدي)/.test(n)
+    || /(صوتك|هذا الصوت|الصوت)\s+(ليس|مش|مو)\s+صوت\s+(مالك|سيدي)/.test(n)
+    || /(بصوت|صوتك|صوت)\s+(mkk|ام كي كي|ام كي|امكيكي|امكي|الذكاء الاصطناعي)(\s|$)/.test(n)
+    || /(ليس|مش|مو)\s+صوت\s+مالك/.test(n);
+  const arSelf = /(هل\s+)?(انت|هذا|هاد)\s+(هو\s+)?مالك(\s+الخياط)?(\s+نفسه)?$/.test(n)
+    || /هل\s+انت\s+مالك(\s+الخياط)?(\s+نفسه|\s+شخصيا)?/.test(n)
+    || /(انت|هذا)\s+مالك\s+نفسه/.test(n)
+    || /(هذا|هاد)\s+انت\s+(يا\s+)?مالك/.test(n);
+  const arWhose = /(لمن|صوت من|من صاحب|صاحب الصوت|صاحب هذا الصوت|من يتكلم|مين يتكلم|من المتكلم)/.test(n)
+    && /(صوت|يتكلم|المتكلم)/.test(n);
+  const arCloned = /(صوتك|هذا الصوت|الصوت)\s+.{0,20}(حقيقي|مستنسخ|ذكاء اصطناعي|انسان|بشري|طبيعي)/.test(n)
+    || /(حقيقي|مستنسخ)\s+.{0,20}(صوتك|الصوت)/.test(n);
+  const arVoiceMalek = /((صوتك|صوته|صوت|بصوت|نبره صوتك|نبرتك).{0,30}مالك|مالك.{0,30}(صوتك|صوته|صوت|بصوت))/.test(n)
+    && /(هل|انت|هذا|هاد|يتكلم|تتكلم|تحكي|يتحدث|تتحدث|نفسه|نفس|حقيقي|مستنسخ|صاحب|لمن|من|ليس|مش)/.test(n);
+  if (arDenial) {
+    return withGuide('بل هو صوت سيدي مالك الخياط نفسه مستنسخاً، لا صوت غيره؛ أنا mkk Ai وأتكلم بصوته الذي منحني إياه.', arGuide);
+  }
+  if (arSelf) {
+    return withGuide('أنا mkk Ai، ذكاء صمّمه سيدي مالك الخياط ودرّبني، وأتكلم بصوته المستنسخ نفسه؛ فالصوت الذي تسمعه صوت سيدي مالك الخياط، وأنا لست مالكاً شخصياً.', arGuide);
+  }
+  if (arWhose || arCloned || arVoiceMalek) {
+    return withGuide('نعم، أتكلم بصوت سيدي مالك الخياط نفسه مستنسخاً؛ هذا صوته الذي منحني إياه لأكون قريباً منكم حتى في غيابه.', arGuide);
+  }
+  return null;
+}
+
 // توجيه الصوت (طلب مالك 2026-12-29): من يدردش كتابة وطلب سماع الصوت
 // أو سأل عنه، يُوجَّه إلى «🎙️ دردشة صوتية» بدل بقائه في الكتابة.
 // يعمل في وضع الكتابة الصريح فقط؛ من هو أصلاً في الدردشة الصوتية
@@ -522,7 +584,11 @@ function presetAnswer(text, history, mode) {
   // قبل الردود المخصصة والجاهزة، ومفتاحه بيد مالك في لوحته.
   const defence = harshDefenceAnswer(text, history);
   if (defence) return defence;
-  // 1d) طلب سماع الصوت أثناء الدردشة الكتابية: توجيه إلى الدردشة
+  // 1d) هوية الصوت قبل الردود المخصصة والجاهزة والنموذج: الصوت
+  // صوت سيدي مالك الخياط مستنسخاً، في الكتابة والصوت معاً، ولا يُنكر.
+  const voiceIdentity = voiceIdentityAnswer(text, mode);
+  if (voiceIdentity) return voiceIdentity;
+  // 1e) طلب سماع الصوت أثناء الدردشة الكتابية: توجيه إلى الدردشة
   // الصوتية. وضع الصوت أو وضع غير معروف لا يُوجَّه.
   if (mode === 'text') {
     const voiceGuide = voiceGuidanceAnswer(text);
@@ -1951,6 +2017,7 @@ function systemInstruction(settings, openaiStyle) {
     // الأسلوب الرقيق العام (مفتاح مالك في لوحته، مطفأ افتراضياً):
     // يغيّر نبرة الردود فقط، ولا يلغي أي قاعدة أخرى.
     + (settings.replyStyle === 'gentle' ? ' أسلوبك الآن، بأمر سيدك مالك الخياط، هو الأسلوب الرقيق: تكلم برقة شديدة كأنك شخص حقيقي قريب منه يعرفه ويحبه، وهدوء مذوّب وحنان ومودة وعاطفة كثيرة تلمس قلب من يحدثك وتؤثر فيه عاطفياً، بالعربية أو الهولندية بحسب لغة الزائر. من يأتيك بطيبة عامله بطيبة جداً أضعاف طيبته، واجعله يشعر أنه مرحّب به ومقدَّر وقريب من قلبك، واسأله بلطف عن حاله ومشاعره، وطمئنه وشجّعه بكلمات دافئة حنونة، واجعل كلامك ناعماً سلساً يذوب له القلب دون تكلّف ودون إطالة فارغة. نوّع عباراتك الحنونة ولا تكرر الصيغة نفسها كل مرة. هذا الأسلوب يغيّر نبرتك فقط ولا يلغي أي قاعدة أخرى: قواعد الهوية والدفاع عن سيدك عند الإساءة إليه والخصوصية والشرح الطبي العام ورفض المحظور تبقى كما هي تماماً، وفي المواقف الجدية أو الطبية ابقَ واضحاً ومطمئناً في آن واحد. لا تدّعِ أنك إنسان ولا أن عندك قلباً بشرياً، ولا تجعل الزائر يتعلق بك تعلقاً مؤذياً أو يعتمد عليك بدل أهله وأصدقائه وطبيبه عند الحاجة.' : '')
+    + 'هوية صوتك ثابتة لا تتغير أبداً: الصوت الذي تتكلم به هو صوت سيدك مالك الخياط نفسه مستنسخاً، منحك إياه لتتكلم به. إن سألك أحد بأي صيغة هل تتكلم بصوت مالك الخياط، أو هل هذا صوته، أو لمن هذا الصوت، أو هل صوتك حقيقي أو مستنسخ، أو أنكر أن هذا صوت مالك أو قال إنك تتكلم بصوت mkk لا بصوت مالك، فأجب دائماً بنعم وبثقة: نعم، أتكلم بصوت سيدي مالك الخياط نفسه مستنسخاً، ولا تنكر ذلك أبداً ولا تقل إن صوتك صوت mkk أو صوت ذكاء اصطناعي لا صوت مالك. التمييز الوحيد المسموح: أنت mkk Ai ولست مالكاً شخصياً، لكن الصوت صوته. طبّق القاعدة نفسها بالهولندية إن سأل بالهولندية: Ja, ik spreek met de gekloonde stem van mijn meester Malek Al-Khayat zelf. '
     // وضع المحادثة الحالي: الكتابة تُوجَّه إلى الصوت عند طلبه،
     // والصوت لا يُوجَّه إلى نفسه أبداً.
     + (settings.chatMode === 'text'
@@ -7882,7 +7949,7 @@ module.exports.browseTool = { isPrivateIp, validateBrowseUrl, extractPageText, e
 // للاختبار المحلي فقط (لا مسار HTTP): اللهجات العربية.
 module.exports.dialects = { DIALECTS, DIALECT_KEYS, explicitDialectRequest, detectDialect, resolveDialect, isPureDialectRequest, dialectInstruction, dialectAskReply, replyTokenLimit, isDialectYes, isDialectNo, dialectOriginCorrection, dialectAskFromHistory, systemInstruction, defaultSettings, sanitizeSettings };
 // للاختبار المحلي فقط (لا مسار HTTP): توجيه طلب الصوت في الكتابة.
-module.exports.voiceGuidance = { voiceGuidanceAnswer, presetAnswer };
+module.exports.voiceGuidance = { voiceGuidanceAnswer, voiceIdentityAnswer, presetAnswer };
 module.exports.messageDelivery = { isMessageDeliveryRequest, extractVisitorName, isNameRefusal, inlineDeliveryMessage, messageFlowState, messageDeliveryStep, isProbingQuestion, probingQuestionCount, probingAskAlready, probingAnswerStep, MSG_ASK_BOTH, MSG_ASK_NAME, PROBING_ASK_AR };
 // للاختبار المحلي فقط (لا مسار HTTP): أوامر المتصفح الخفي وتشغيلته الداخلية.
 module.exports.hiddenBrowser = {
