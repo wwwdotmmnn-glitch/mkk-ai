@@ -452,10 +452,21 @@
     });
   }
 
+  var conversationsLoadedOnce = false;
+  var conversationsRetryDone = false;
   function loadConversations() {
     return api('/api/recent?limit=50').then(function (r) {
       var box = $('conversations');
       if (r.status === 401) { showLogin(); return; }
+      if (!r.body || !r.body.ok) {
+        var code = (r.body && r.body.code) ? ' (' + esc(r.body.code) + ')' : '';
+        if (!conversationsLoadedOnce) box.innerHTML = '<p class="muted">تعذّر تحميل الدردشات المحفوظة' + code + '.</p>';
+        else if (!box.querySelector('[data-conv-warn]')) box.insertAdjacentHTML('afterbegin', '<p class="muted" data-conv-warn="1">تعذّر التحديث' + code + ' — هذه آخر قائمة ناجحة.</p>');
+        if (!conversationsRetryDone) { conversationsRetryDone = true; setTimeout(loadConversations, 4000); }
+        return;
+      }
+      conversationsLoadedOnce = true;
+      conversationsRetryDone = false;
       var convs = (r.body && r.body.conversations) || [];
       if (!convs.length) { box.innerHTML = '<p class="muted">لا دردشات محفوظة بعد.</p>'; return; }
       box.innerHTML = convs.map(function (c) {
@@ -512,7 +523,8 @@
         });
       });
     }).catch(function () {
-      $('conversations').innerHTML = '<p class="muted">تعذّر التحميل.</p>';
+      if (!conversationsLoadedOnce) $('conversations').innerHTML = '<p class="muted">تعذّر تحميل الدردشات المحفوظة.</p>';
+      if (!conversationsRetryDone) { conversationsRetryDone = true; setTimeout(loadConversations, 4000); }
     });
   }
 
@@ -1040,6 +1052,9 @@
   var selectedLiveName = '';
   var liveMsgSig = '';
   var takeoverById = {};
+  var liveLoadedOnce = false;
+  var liveFailStreak = 0;
+  var livePollingOn = false;
 
   function renderTakeoverState() {
     var on = Boolean(selectedLiveId && takeoverById[selectedLiveId]);
@@ -1049,13 +1064,22 @@
       : 'الذكاء الاصطناعي يرد الآن.';
   }
 
+  function scheduleLivePoll() {
+    if (!livePollingOn) return;
+    var delay = liveFailStreak ? Math.min(30000, 3000 * Math.pow(2, liveFailStreak)) : 3000;
+    liveTimer = setTimeout(function () {
+      Promise.resolve(loadLive()).then(scheduleLivePoll, scheduleLivePoll);
+    }, delay);
+  }
   function startLivePolling() {
     stopLivePolling();
-    liveTimer = setInterval(loadLive, 3000);
+    livePollingOn = true;
+    scheduleLivePoll();
     liveMsgTimer = setInterval(function () { if (selectedLiveId) loadLiveMessages(); }, 2000);
   }
   function stopLivePolling() {
-    if (liveTimer) clearInterval(liveTimer);
+    livePollingOn = false;
+    if (liveTimer) clearTimeout(liveTimer);
     if (liveMsgTimer) clearInterval(liveMsgTimer);
     liveTimer = null;
     liveMsgTimer = null;
@@ -1067,12 +1091,20 @@
       var box = $('liveList');
       if (r.status === 401) { showLogin(); return; }
       if (!r.body || !r.body.ok) {
-        $('liveCount').textContent = '';
-        box.innerHTML = '<p class="muted">' + (r.body && r.body.error === 'database_not_configured'
-          ? 'قسم «مباشر الآن» يحتاج اتصال قاعدة البيانات المباشر (DATABASE_URL) وهو غير مفعّل.'
-          : 'تعذّر تحميل قائمة المباشر الآن.') + '</p>';
+        liveFailStreak++;
+        var code = (r.body && r.body.code) ? ' (' + esc(r.body.code) + ')' : '';
+        if (liveLoadedOnce) {
+          if (!box.querySelector('[data-live-warn]')) box.insertAdjacentHTML('afterbegin', '<p class="muted" data-live-warn="1">تعذّر التحديث' + code + ' — هذه آخر قائمة ناجحة.</p>');
+        } else {
+          $('liveCount').textContent = '';
+          box.innerHTML = '<p class="muted">' + (r.body && r.body.error === 'database_not_configured'
+            ? 'قسم «مباشر الآن» يحتاج اتصال قاعدة البيانات المباشر (DATABASE_URL) وهو غير مفعّل.'
+            : 'تعذّر تحميل قائمة المباشر الآن' + code + '.') + '</p>';
+        }
         return;
       }
+      liveFailStreak = 0;
+      liveLoadedOnce = true;
       var visitors = r.body.visitors || [];
       $('liveCount').textContent = visitors.length ? visitors.length + ' الآن' : '';
       if (!visitors.length) {
@@ -1098,7 +1130,7 @@
           selectLive(el.getAttribute('data-live'), el.getAttribute('data-name'));
         });
       });
-    }).catch(function () { /* keep the last list; next poll retries */ });
+    }).catch(function () { liveFailStreak++; /* keep the last list; backoff poll retries */ });
   }
 
   function selectLive(id, name) {

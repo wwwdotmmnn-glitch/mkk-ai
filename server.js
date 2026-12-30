@@ -1358,9 +1358,9 @@ function getPgPool() {
   pgPool = new Pool({
     connectionString: conn,
     ssl: { rejectUnauthorized: false },
-    max: 2,
-    connectionTimeoutMillis: 5000,
-    query_timeout: 5000,
+    max: 4,
+    connectionTimeoutMillis: 8000,
+    query_timeout: 10000,
   });
   pgPool.on('error', () => {});
   return pgPool;
@@ -3917,8 +3917,14 @@ async function listRecentConversations(limitRaw) {
   const limit = Math.min(parseInt(limitRaw || '20', 10) || 20, 50);
   if (process.env.DATABASE_URL) {
     try {
-      await ensureLiveTables();
-      const convs = await getPgPool().query('SELECT id, visitor_name, visitor_hint, created_at FROM public.visitor_conversations ORDER BY created_at DESC LIMIT $1', [limit]);
+      await ensureLiveTablesBestEffort('saved-chats');
+      let convs;
+      try {
+        convs = await getPgPool().query('SELECT id, visitor_name, visitor_hint, created_at FROM public.visitor_conversations ORDER BY created_at DESC LIMIT $1', [limit]);
+      } catch (e) {
+        if (pgErrorCode(e) !== '42703') throw e;
+        convs = await getPgPool().query('SELECT id, visitor_name, NULL AS visitor_hint, created_at FROM public.visitor_conversations ORDER BY created_at DESC LIMIT $1', [limit]);
+      }
       const rows = convs.rows;
       if (!rows.length) return { ok: true, conversations: [] };
       const ids = rows.map((r) => r.id);
@@ -3927,7 +3933,8 @@ async function listRecentConversations(limitRaw) {
       for (const m of msgs.rows) (byConv[m.conversation_id] = byConv[m.conversation_id] || []).push(m);
       return { ok: true, conversations: rows.map((c) => ({ ...c, messages: byConv[c.id] || [] })) };
     } catch (e) {
-      return { ok: false, status: 502, error: 'pg_error' };
+      logPgError('saved-chats', e);
+      return { ok: false, status: 502, error: 'pg_error', code: pgErrorCode(e) };
     }
   }
   const url = supabaseUrl();
@@ -4785,13 +4792,38 @@ async function recordPresence(conversationId, visitorName, mode, visitorHint) {
   }
 }
 
-async function listLiveVisitors() {
-  if (!process.env.DATABASE_URL) return { ok: false, status: 503, error: 'database_not_configured' };
+
+// إصلاح قائمة المباشر/المحفوظة (2026-12-30): فشل إنشاء الجداول أو التنظيف
+// لا يُسقط القائمة، والخطأ الحقيقي يُسجَّل ويعود رمزه القصير للوحة مالك
+// وحدها بدل pg_error الأعمى.
+function pgErrorCode(e) {
+  const code = String((e && e.code) || '').replace(/[^A-Za-z0-9_]/g, '').slice(0, 24);
+  if (code) return code;
+  const msg = String((e && e.message) || e || '');
+  if (/timeout/i.test(msg)) return 'timeout';
+  return 'pg_error';
+}
+function logPgError(label, e) {
+  console.error(`[pg] ${label} ${pgErrorCode(e)}: ${String((e && e.message) || e || '').slice(0, 300)}`);
+}
+// انتظر إنشاء الجداول بمهلة قصيرة فقط؛ إن طال (بدء بارد) أكمل الاستعلام
+// فالجداول موجودة غالباً، ويستمر الإنشاء في الخلفية. فشله لا يرمي هنا.
+async function ensureLiveTablesBestEffort(label) {
   try {
-    await ensureLiveTables();
-    // Opportunistic cleanup so these tables stay tiny on the free tier:
-    // stale presence (>1 hour), undelivered clips older than a day (the
-    // visitor never came back), and delivered markers older than a week.
+    await Promise.race([
+      ensureLiveTables(),
+      new Promise((resolve) => setTimeout(resolve, 2500)),
+    ]);
+  } catch (e) {
+    logPgError(label + ':ensure', e);
+  }
+}
+let liveCleanupLastRun = 0;
+function liveCleanupInBackground() {
+  const now = Date.now();
+  if (now - liveCleanupLastRun < 10 * 60 * 1000) return;
+  liveCleanupLastRun = now;
+  (async () => {
     await getPgPool().query("DELETE FROM public.visitor_presence WHERE last_seen < now() - interval '1 hour'");
     await getPgPool().query("DELETE FROM public.owner_voice_messages WHERE delivered_at IS NULL AND created_at < now() - interval '1 day'");
     await getPgPool().query("DELETE FROM public.owner_voice_messages WHERE delivered_at IS NOT NULL AND delivered_at < now() - interval '7 days'");
@@ -4799,6 +4831,14 @@ async function listLiveVisitors() {
       "DELETE FROM public.conversation_takeover WHERE last_owner_activity < now() - ($1::int * interval '1 millisecond')",
       [TAKEOVER_IDLE_MS]
     );
+  })().catch((e) => logPgError('live-cleanup', e));
+}
+
+async function listLiveVisitors() {
+  if (!process.env.DATABASE_URL) return { ok: false, status: 503, error: 'database_not_configured' };
+  try {
+    await ensureLiveTablesBestEffort('live-list');
+    liveCleanupInBackground();
     const r = await getPgPool().query(
       `SELECT p.conversation_id, p.visitor_name, p.visitor_hint, p.mode, p.last_seen, p.created_at,
               (t.conversation_id IS NOT NULL) AS takeover,
@@ -4815,14 +4855,29 @@ async function listLiveVisitors() {
     );
     return { ok: true, visitors: r.rows };
   } catch (e) {
-    return { ok: false, status: 502, error: 'pg_error' };
+    logPgError('live-list', e);
+    // عمود/جدول ناقص (تثبيت لم يكتمل إنشاؤه): قائمة أبسط بلا تلميح/تحكم
+    // خير من لا قائمة، وإن فشلت هي أيضاً يعود رمز الخطأ الحقيقي.
+    try {
+      const r2 = await getPgPool().query(
+        `SELECT conversation_id, visitor_name, NULL AS visitor_hint, mode, last_seen, created_at,
+                false AS takeover, 0 AS message_count, NULL AS last_message
+           FROM public.visitor_presence
+          WHERE last_seen > now() - interval '30 seconds'
+          ORDER BY last_seen DESC LIMIT 50`
+      );
+      return { ok: true, visitors: r2.rows, degraded: pgErrorCode(e) };
+    } catch (e2) {
+      logPgError('live-list-fallback', e2);
+      return { ok: false, status: 502, error: 'pg_error', code: pgErrorCode(e2) };
+    }
   }
 }
 
 async function listConversationMessages(conversationId) {
   if (!process.env.DATABASE_URL) return { ok: false, status: 503, error: 'database_not_configured' };
   try {
-    await ensureLiveTables();
+    await ensureLiveTablesBestEffort('live-messages');
     const r = await getPgPool().query(
       `SELECT id, role, content, created_at FROM public.visitor_messages
         WHERE conversation_id = $1 ORDER BY created_at ASC LIMIT 200`,
@@ -4830,7 +4885,8 @@ async function listConversationMessages(conversationId) {
     );
     return { ok: true, messages: r.rows };
   } catch (e) {
-    return { ok: false, status: 502, error: 'pg_error' };
+    logPgError('live-messages', e);
+    return { ok: false, status: 502, error: 'pg_error', code: pgErrorCode(e) };
   }
 }
 
