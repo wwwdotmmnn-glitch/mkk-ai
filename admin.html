@@ -137,6 +137,27 @@
     </section>
 
     <section class="card">
+      <h2>📣 إشعارات</h2>
+      <p class="muted" style="margin:0 0 12px">اكتب إشعاراً وأرسله لمن فعّل الإشعارات في موقعك، مثبتاً كان أو من المتصفح. يصلهم حتى وهم خارج موقعك. من لم يوافق على الإشعارات لا يصله شيء. القفل بيدك وحدك: وهو مقفل لا يرى الزوار أي زر إشعارات ولا يُرسل شيء.</p>
+      <div class="row" style="margin-bottom:12px">
+        <button id="bcLockBtn" class="ghost" style="width:auto" type="button">🔒 الإشعارات مقفلة — اضغط لفتحها</button>
+      </div>
+      <label for="bcTitle">عنوان الإشعار</label>
+      <input id="bcTitle" maxlength="80" placeholder="مثال: لعبة جديدة 🎮">
+      <label for="bcBody">نص الإشعار</label>
+      <textarea id="bcBody" maxlength="300" rows="3" placeholder="مثال: هل جربت اللعبة الجديدة؟ إنها مغامرة جديدة، جرّبها الآن"></textarea>
+      <label for="bcUrl">رابط يفتح عند الضغط (اختياري، من مواقعك)</label>
+      <input id="bcUrl" dir="ltr" placeholder="https://mkk-hub.vercel.app/">
+      <div class="row" style="margin-top:12px">
+        <button id="bcSendBtn" class="primary" style="width:auto" type="button">📣 إرسال الإشعار</button>
+        <button id="bcRefreshBtn" class="ghost small" type="button">تحديث الأسماء</button>
+      </div>
+      <p class="muted" id="bcStatus" style="margin:10px 0 0">جارٍ جلب أسماء المشتركين…</p>
+      <div id="bcSubscribers" style="margin-top:8px"></div>
+      <div id="bcHistory" style="margin-top:12px"></div>
+    </section>
+
+    <section class="card">
       <h2>🤖 الدردشة مع الذكاء الاصطناعي وتنفيذ المهام</h2>
       <p class="muted" style="margin:0 0 12px">صفحة دردشة لك وحدك يا مالك، من لوحتك السرية فقط ولا يراها الزوار، مثل دردشة الزوار لكن كل الميزات مفتوحة فيها. ادردش وأعطِ أوامرك كتابةً من هنا: تصفح وقراءة صفحات وبحث، تحليل ملفات PDF وغيرها، توليد صور، معلومات حية، مراقبة مواقعك وفحصها، مهام وتذكيرات، وتلخيص محادثات الزوار — كلها مجاناً ومفتوحة لك حتى لو أوقفتها عن الزوار. لا دخول حسابات ولا إرسال ولا دفع دون موافقتك الصريحة، ولا تضع كلمة سر أو بطاقة هنا أبداً. هذه المحادثة لا تُحفظ في قاعدة البيانات.</p>
       <div id="ownerMsgs" class="owner-msgs"><p class="muted" style="margin:0">أهلاً يا مالك، اؤمرني: رابط أقرأه، «ابحث عن…»، ملف أحلله، «ارسم…»، «ذكرني…»، أو أي مهمة.</p></div>
@@ -389,6 +410,75 @@
   });
   registerAdminSw().catch(function () {});
   refreshPushStatus();
+
+
+  // ---------------- خانة إشعارات مالك لزواره ----------------
+  var bcLocked = true;
+  function bcLockRender() {
+    $('bcLockBtn').textContent = bcLocked
+      ? '🔒 الإشعارات مقفلة — اضغط لفتحها'
+      : '🔓 الإشعارات مفتوحة — اضغط لقفلها';
+    $('bcSendBtn').disabled = bcLocked;
+  }
+  $('bcLockBtn').addEventListener('click', function () {
+    var next = !bcLocked;
+    if (!next && !window.confirm('فتح الإشعارات؟ سيظهر زر الإشعارات للزوار، ومن وافق منهم تصله إشعاراتك.')) return;
+    api('/api/broadcast/lock', { method: 'POST', body: JSON.stringify({ locked: next }) })
+      .then(function (r) {
+        if (!r.body || !r.body.ok) throw new Error('lock');
+        bcLocked = r.body.locked === true; bcLockRender(); bcLoad();
+      }).catch(function () { $('bcStatus').textContent = 'تعذّر تغيير القفل.'; });
+  });
+  function bcRender(d) {
+    bcLocked = !d || d.locked !== false; bcLockRender();
+    var subs = (d && d.subscribers) || [];
+    $('bcStatus').textContent = subs.length
+      ? 'المشتركون في إشعاراتك: ' + subs.length
+      : 'لا مشترك بعد. من يفعّل الإشعارات في موقعك يظهر اسمه هنا.';
+    $('bcSubscribers').innerHTML = subs.length
+      ? '<p style="margin:0">' + subs.map(function (x) {
+          return '👤 ' + esc(x.name) + (x.installed ? ' (مثبت)' : ' (متصفح)');
+        }).join(' &nbsp; ') + '</p>' : '';
+    var hist = (d && d.broadcasts) || [];
+    $('bcHistory').innerHTML = hist.length
+      ? '<h3 style="margin:0 0 8px">آخر الإشعارات المرسلة</h3>' + hist.map(function (b) {
+          var del = (b.deliveredNames || []), fail = (b.failedNames || []);
+          return '<p style="margin:6px 0"><b>' + esc(b.title) + '</b> — ' + esc(b.body)
+            + '<br><span class="muted">' + esc(fmtDate(b.createdAt)) + ' · وصل إلى ' + del.length
+            + (del.length ? ': ' + del.map(esc).join('، ') : '')
+            + (fail.length ? ' · لم يصل: ' + fail.map(esc).join('، ') : '') + '</span></p>';
+        }).join('') : '';
+  }
+  function bcLoad() {
+    return api('/api/broadcast').then(function (r) {
+      if (!r.body || !r.body.ok) throw new Error('load');
+      bcRender(r.body);
+    }).catch(function () { $('bcStatus').textContent = 'تعذّر جلب أسماء المشتركين.'; });
+  }
+  $('bcRefreshBtn').addEventListener('click', bcLoad);
+  $('bcSendBtn').addEventListener('click', function () {
+    var title = $('bcTitle').value.trim(), body = $('bcBody').value.trim(), url = $('bcUrl').value.trim();
+    if (!title || !body) { $('bcStatus').textContent = 'اكتب عنوان الإشعار ونصه أولاً.'; return; }
+    if (!window.confirm('إرسال هذا الإشعار الآن إلى كل من فعّل الإشعارات في موقعك؟')) return;
+    var btn = $('bcSendBtn'); btn.disabled = true;
+    $('bcStatus').textContent = 'جارٍ الإرسال…';
+    api('/api/broadcast/send', { method: 'POST',
+      body: JSON.stringify({ title: title, body: body, url: url }) })
+      .then(function (r) {
+        btn.disabled = false;
+        if (!r.body || !r.body.ok) {
+          $('bcStatus').textContent = (r.body && r.body.error) || 'تعذّر الإرسال.';
+          return;
+        }
+        var del = r.body.deliveredNames || [], fail = r.body.failedNames || [];
+        $('bcStatus').textContent = 'وصل الإشعار إلى ' + del.length + ' من ' + r.body.subscribers
+          + (del.length ? ': ' + del.join('، ') : '')
+          + (fail.length ? ' · لم يصل: ' + fail.join('، ') : '');
+        $('bcTitle').value = ''; $('bcBody').value = '';
+        bcLoad();
+      }).catch(function () { btn.disabled = false; $('bcStatus').textContent = 'تعذّر الوصول إلى الخادم.'; });
+  });
+  bcLoad();
 
   $('scanBtn').addEventListener('click', function () {
     var btn = $('scanBtn');

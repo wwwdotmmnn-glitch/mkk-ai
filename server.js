@@ -1474,6 +1474,7 @@ function defaultSettings() {
     notifyGamesEnabled: true,
     notifyAiEnabled: true,
     notifyWorkEnabled: true,
+    broadcastLocked: true, // قفل إشعارات مالك لزواره: مقفل افتراضياً، يفتحه مالك وحده من لوحته
     replyStyle: 'default', // اختيار أسلوب واحد: default الافتراضي المختار الآن، أو gentle الرقيق الحنون العاطفي؛ مالك يختار من لوحته
     defaultDialect: 'natural', // العربية الطبيعية مفعلة الآن بطلب مالك؛ all = جميع اللهجات حسب طلب الزائر ولهجته، وإلا لهجة افتراضية عند عدم الوضوح
     naturalDialectActivated: false, // علامة ترحيل مرة واحدة: تفعيل العربية الطبيعية الآن دون منع مالك من اختيار غيرها لاحقاً
@@ -1686,6 +1687,7 @@ function sanitizeSettings(input) {
   if ((err = bool('notifyGamesEnabled', 'إشعارات الألعاب'))) return { error: err };
   if ((err = bool('notifyAiEnabled', 'إشعارات الذكاء الاصطناعي'))) return { error: err };
   if ((err = bool('notifyWorkEnabled', 'إشعارات موقع الشغل'))) return { error: err };
+  if ((err = bool('broadcastLocked', 'قفل إشعارات الزوار'))) return { error: err };
   if ((err = str('replyStyle', 20, 'أسلوب الرد'))) return { error: err };
   if (!['default', 'gentle'].includes(out.replyStyle)) return { error: '«أسلوب الرد» غير معروف. اختر الأسلوب الافتراضي أو الأسلوب الرقيق.' };
   if ((err = str('defaultDialect', 20, 'اللهجة الافتراضية'))) return { error: err };
@@ -4174,6 +4176,27 @@ function ensureLiveTables() {
         created_at timestamptz NOT NULL DEFAULT now(),
         last_seen timestamptz NOT NULL DEFAULT now()
       )`);
+      // إشعارات مالك لزواره: اشتراك من وافق في متصفحه/تطبيقه المثبت فقط،
+      // بالاسم المسجل، وسجل كل إرسال بأسماء من وصلهم فعلاً.
+      await pool.query(`CREATE TABLE IF NOT EXISTS public.visitor_push_subscriptions (
+        endpoint_hash text PRIMARY KEY,
+        encrypted_subscription text NOT NULL,
+        visitor_name text,
+        device_key text,
+        source text NOT NULL DEFAULT 'hub',
+        installed boolean NOT NULL DEFAULT false,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        last_seen timestamptz NOT NULL DEFAULT now()
+      )`);
+      await pool.query(`CREATE TABLE IF NOT EXISTS public.owner_broadcasts (
+        id uuid PRIMARY KEY,
+        title text NOT NULL,
+        body text NOT NULL,
+        url text,
+        delivered_names jsonb NOT NULL DEFAULT '[]'::jsonb,
+        failed_names jsonb NOT NULL DEFAULT '[]'::jsonb,
+        created_at timestamptz NOT NULL DEFAULT now()
+      )`);
       // «المستخدمون» في لوحة تحكم الألعاب: كل اسم محفوظ دخل الواجهة أو
       // الألعاب أو الذكاء الاصطناعي، وهل ثبّت التطبيق أم من المتصفح،
       // وآخر دخول وأين. الماضي قبل إنشاء الجدول لا يُسترجع.
@@ -4498,6 +4521,110 @@ async function deliverOwnerPushPayload(payload) {
   }));
   return { ok: sent > 0, sent, subscriptions: (r.rows || []).length };
 }
+
+// --- إشعارات مالك لزواره (من وافق فقط) ---
+async function broadcastIsLocked() {
+  const st = await ensureFreshSettings().catch(() => getSettings());
+  return !st || st.broadcastLocked !== false;
+}
+async function setBroadcastLocked(locked) {
+  if (!process.env.DATABASE_URL) return { ok: false, status: 503, error: 'database_not_configured' };
+  await ensureLiveTables();
+  await getPgPool().query(
+    `INSERT INTO public.app_settings (key, value, updated_at) VALUES ('broadcastLocked', $1, now())
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+    [JSON.stringify(locked === true)]);
+  settingsCache.settings = { ...getSettings(), broadcastLocked: locked === true };
+  settingsCache.fetchedAt = Date.now();
+  return { ok: true, locked: locked === true };
+}
+async function saveVisitorPushSubscription(sub, name, device, source, installed) {
+  if (!process.env.DATABASE_URL) return { ok: false, status: 503, error: 'database_not_configured' };
+  const endpoint = String((sub && sub.endpoint) || '');
+  const p256dh = String((sub && sub.keys && sub.keys.p256dh) || '');
+  const auth = String((sub && sub.keys && sub.keys.auth) || '');
+  if (!validPushEndpoint(endpoint) || pushFromB64u(p256dh).length !== 65 || pushFromB64u(auth).length < 16) {
+    return { ok: false, status: 400, error: 'invalid_subscription' };
+  }
+  await ensureLiveTables();
+  const cleanDevice = /^[A-Za-z0-9_-]{16,80}$/.test(String(device || '')) ? String(device) : null;
+  await getPgPool().query(
+    `INSERT INTO public.visitor_push_subscriptions
+       (endpoint_hash, encrypted_subscription, visitor_name, device_key, source, installed, last_seen)
+     VALUES ($1,$2,$3,$4,$5,$6,now())
+     ON CONFLICT (endpoint_hash) DO UPDATE SET
+       encrypted_subscription=EXCLUDED.encrypted_subscription,
+       visitor_name=COALESCE(EXCLUDED.visitor_name, public.visitor_push_subscriptions.visitor_name),
+       device_key=COALESCE(EXCLUDED.device_key, public.visitor_push_subscriptions.device_key),
+       source=EXCLUDED.source, installed=EXCLUDED.installed, last_seen=now()`,
+    [sha256Hex(endpoint), pushEncryptJson({ endpoint, keys: { p256dh, auth } }),
+     cleanVisitorName(name), cleanDevice,
+     ['hub','games','ai','work'].includes(source) ? source : 'hub', installed === true]
+  );
+  return { ok: true };
+}
+async function deleteVisitorPushSubscription(endpoint) {
+  if (!process.env.DATABASE_URL) return { ok: false, status: 503, error: 'database_not_configured' };
+  await ensureLiveTables();
+  await getPgPool().query('DELETE FROM public.visitor_push_subscriptions WHERE endpoint_hash=$1',
+    [sha256Hex(String(endpoint || ''))]);
+  return { ok: true };
+}
+async function listVisitorPushSubscribers() {
+  if (!process.env.DATABASE_URL) return { ok: false, error: 'database_not_configured', subscribers: [], broadcasts: [] };
+  await ensureLiveTables();
+  const r = await getPgPool().query(
+    `SELECT visitor_name, source, installed, created_at, last_seen
+       FROM public.visitor_push_subscriptions ORDER BY last_seen DESC LIMIT 500`);
+  const b = await getPgPool().query(
+    `SELECT title, body, url, delivered_names, failed_names, created_at
+       FROM public.owner_broadcasts ORDER BY created_at DESC LIMIT 20`);
+  return { ok: true,
+    subscribers: (r.rows || []).map((x) => ({ name: x.visitor_name || 'شخص', source: x.source,
+      installed: x.installed === true, createdAt: x.created_at, lastSeen: x.last_seen })),
+    broadcasts: (b.rows || []).map((x) => ({ title: x.title, body: x.body, url: x.url,
+      deliveredNames: x.delivered_names || [], failedNames: x.failed_names || [], createdAt: x.created_at })) };
+}
+async function sendOwnerBroadcast(title, body, url) {
+  if (!process.env.DATABASE_URL) return { ok: false, error: 'database_not_configured' };
+  const keys = await getOwnerPushKeys();
+  if (!keys) return { ok: false, error: 'not_configured' };
+  await ensureLiveTables();
+  const r = await getPgPool().query(
+    'SELECT endpoint_hash, encrypted_subscription, visitor_name FROM public.visitor_push_subscriptions LIMIT 500');
+  const payload = { title, body, url: url || 'https://mkk-hub.vercel.app/',
+    tag: 'mkk-broadcast-' + Date.now() };
+  const delivered = [], failed = [];
+  await Promise.all((r.rows || []).map(async (row) => {
+    const who = row.visitor_name || 'شخص';
+    let sub;
+    try { sub = pushDecryptJson(row.encrypted_subscription); } catch (e) { failed.push(who); return; }
+    if (!validPushEndpoint(sub.endpoint)) { failed.push(who); return; }
+    try {
+      const res = await fetch(sub.endpoint, { method: 'POST',
+        signal: AbortSignal.timeout(8000),
+        headers: { TTL: '86400', Urgency: 'high', 'Content-Encoding': 'aes128gcm',
+          'Content-Type': 'application/octet-stream', Authorization: vapidAuthorization(sub.endpoint, keys) },
+        body: encryptPushPayload(sub, JSON.stringify(payload)) });
+      if (res.ok || res.status === 201) delivered.push(who);
+      else {
+        failed.push(who);
+        if (res.status === 404 || res.status === 410) {
+          await getPgPool().query('DELETE FROM public.visitor_push_subscriptions WHERE endpoint_hash=$1',
+            [row.endpoint_hash]).catch(() => {});
+        }
+      }
+    } catch (e) { failed.push(who); }
+  }));
+  delivered.sort(); failed.sort();
+  await getPgPool().query(
+    `INSERT INTO public.owner_broadcasts (id,title,body,url,delivered_names,failed_names)
+     VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb)`,
+    [randomUUID(), title, body, payload.url, JSON.stringify(delivered), JSON.stringify(failed)]
+  ).catch(() => {});
+  return { ok: true, subscribers: (r.rows || []).length, deliveredNames: delivered, failedNames: failed };
+}
+
 let pushOutboxFlushing = false;
 async function flushOwnerPushOutbox(limit) {
   if (!process.env.DATABASE_URL || pushOutboxFlushing) return 0;
@@ -5208,6 +5335,58 @@ app.post('/api/presence', async (req, res) => {
     await notifyOwnerNewVisitor(await pinnedOrCurrentName(canonDevice,aiName), body.mode);
   }
   res.json({ ok: result.ok, saved: result.saved, reason: result.reason, device: canonDevice });
+});
+
+
+// اشتراك الزائر في إشعارات مالك: بموافقته في متصفحه فقط، من مواقع مالك
+// وحدها. المفتاح العام وحده يخرج، والاشتراك يُحفظ مشفراً بالاسم المسجل.
+const VISITOR_PUSH_ORIGINS = { 'https://mkk-hub.vercel.app': 'hub',
+  'https://games-one-ashen.vercel.app': 'games', 'https://mkk-services.vercel.app': 'work' };
+function visitorPushCors(req, res) {
+  const o = String(req.headers.origin || '');
+  if (VISITOR_PUSH_ORIGINS[o]) {
+    res.setHeader('Access-Control-Allow-Origin', o); res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    return VISITOR_PUSH_ORIGINS[o];
+  }
+  return o ? null : 'ai';
+}
+app.options('/api/visitor-push/state', (req, res) => { visitorPushCors(req, res); res.status(204).end(); });
+app.get('/api/visitor-push/state', async (req, res) => {
+  if (!visitorPushCors(req, res)) return res.status(403).json({ ok: false });
+  res.json({ ok: true, enabled: !(await broadcastIsLocked()) });
+});
+app.options('/api/visitor-push/public-key', (req, res) => { visitorPushCors(req, res); res.status(204).end(); });
+app.get('/api/visitor-push/public-key', async (req, res) => {
+  if (!visitorPushCors(req, res)) return res.status(403).json({ ok: false });
+  if (await broadcastIsLocked()) return res.status(403).json({ ok: false, error: 'locked' });
+  try {
+    const keys = await getOwnerPushKeys();
+    if (!keys) return res.status(503).json({ ok: false, error: 'database_not_configured' });
+    res.json({ ok: true, publicKey: keys.publicKey });
+  } catch (e) { res.status(502).json({ ok: false, error: 'push_error' }); }
+});
+app.options('/api/visitor-push/subscribe', (req, res) => { visitorPushCors(req, res); res.status(204).end(); });
+app.post('/api/visitor-push/subscribe', async (req, res) => {
+  const src = visitorPushCors(req, res);
+  if (!src) return res.status(403).json({ ok: false });
+  if (await broadcastIsLocked()) return res.status(403).json({ ok: false, error: 'locked' });
+  if (liveRateLimited('visitor-push:' + clientIp(req), 20)) return res.status(429).json({ ok: false });
+  try {
+    const out = await saveVisitorPushSubscription(req.body && req.body.subscription,
+      req.body && req.body.name, req.body && req.body.device,
+      (req.body && req.body.source) || src, req.body && req.body.installed);
+    res.status(out.ok ? 200 : (out.status || 400)).json(out);
+  } catch (e) { res.status(502).json({ ok: false, error: 'push_error' }); }
+});
+app.options('/api/visitor-push/unsubscribe', (req, res) => { visitorPushCors(req, res); res.status(204).end(); });
+app.post('/api/visitor-push/unsubscribe', async (req, res) => {
+  if (!visitorPushCors(req, res)) return res.status(403).json({ ok: false });
+  try {
+    const out = await deleteVisitorPushSubscription(req.body && req.body.endpoint);
+    res.status(out.ok ? 200 : (out.status || 400)).json(out);
+  } catch (e) { res.status(502).json({ ok: false, error: 'push_error' }); }
 });
 
 // POST /api/entry-notify {source:'games'|'hub'|'install',name?} — إشعار
@@ -7215,6 +7394,31 @@ self.addEventListener('notificationclick', (e) => {
       url: base + '/', tag: 'mkk-push-test-' + Date.now(),
     });
     res.json(out);
+  });
+
+  // خانة «إشعارات» لمالك وحده: المشتركون بأسمائهم، إرسال إشعار
+  // يكتبه هو، وسجل من وصلهم فعلاً بأسمائهم.
+  app.get(base + '/api/broadcast', requireSession, async (req, res) => {
+    try { const out = await listVisitorPushSubscribers(); out.locked = await broadcastIsLocked(); res.json(out); }
+    catch (e) { res.status(502).json({ ok: false, error: 'push_error' }); }
+  });
+  app.post(base + '/api/broadcast/lock', requireSession, async (req, res) => {
+    try {
+      const out = await setBroadcastLocked(req.body && req.body.locked === true);
+      res.status(out.ok ? 200 : (out.status || 400)).json(out);
+    } catch (e) { res.status(502).json({ ok: false, error: 'push_error' }); }
+  });
+  app.post(base + '/api/broadcast/send', requireSession, async (req, res) => {
+    const title = String((req.body && req.body.title) || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80);
+    const body = String((req.body && req.body.body) || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 300);
+    let url = String((req.body && req.body.url) || '').trim().slice(0, 300);
+    if (!title || !body) return res.status(400).json({ ok: false, error: 'اكتب عنوان الإشعار ونصه.' });
+    if (url && !/^https:\/\/(mkk-hub|mkk-ai|games-one-ashen|mkk-services)\.vercel\.app(\/|$)/.test(url)) {
+      return res.status(400).json({ ok: false, error: 'الرابط يجب أن يكون من مواقعك.' });
+    }
+    if (await broadcastIsLocked()) return res.status(403).json({ ok: false, error: 'الإشعارات مقفلة. افتح القفل أولاً.' });
+    try { res.json(await sendOwnerBroadcast(title, body, url || undefined)); }
+    catch (e) { res.status(502).json({ ok: false, error: 'push_error' }); }
   });
 
   app.get(base + '/api/me', (req, res) => {
