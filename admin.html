@@ -423,11 +423,36 @@
   $('bcLockBtn').addEventListener('click', function () {
     var next = !bcLocked;
     if (!next && !window.confirm('فتح الإشعارات؟ سيظهر زر الإشعارات للزوار، ومن وافق منهم تصله إشعاراتك.')) return;
-    api('/api/broadcast/lock', { method: 'POST', body: JSON.stringify({ locked: next }) })
+    var btn = $('bcLockBtn'); btn.disabled = true;
+    $('bcStatus').textContent = 'جارٍ تغيير القفل…';
+    function attempt() {
+      return api('/api/broadcast/lock', { method: 'POST', body: JSON.stringify({ locked: next }) })
+        .then(function (r) {
+          if (!r.body || !r.body.ok) {
+            var e = new Error((r.body && r.body.error) || ('http_' + r.status));
+            e.status = r.status; throw e;
+          }
+          return r;
+        });
+    }
+    attempt().catch(function () { return attempt(); })
       .then(function (r) {
-        if (!r.body || !r.body.ok) throw new Error('lock');
+        btn.disabled = false;
         bcLocked = r.body.locked === true; bcLockRender(); bcLoad();
-      }).catch(function () { $('bcStatus').textContent = 'تعذّر تغيير القفل.'; });
+      }).catch(function (err) {
+        btn.disabled = false;
+        var reason = (err && err.message) ? err.message : 'انقطع الاتصال';
+        // الرد قد يضيع بعد نجاح الكتابة: اجلب الحالة الحقيقية قبل إعلان الفشل
+        api('/api/broadcast').then(function (r) {
+          if (r.body && r.body.ok) {
+            bcLocked = r.body.locked !== false; bcLockRender();
+            if (bcLocked === next) { bcLoad(); return; }
+          }
+          $('bcStatus').textContent = 'تعذّر تغيير القفل: ' + reason;
+        }).catch(function () {
+          $('bcStatus').textContent = 'تعذّر تغيير القفل: ' + reason;
+        });
+      });
   });
   function bcRender(d) {
     bcLocked = !d || d.locked !== false; bcLockRender();
